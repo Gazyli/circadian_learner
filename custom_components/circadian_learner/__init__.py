@@ -259,8 +259,8 @@ async def async_setup_entry(
     coordinator.async_setup_listeners()
     controller.async_setup()
 
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     await coordinator.async_config_entry_first_refresh()
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
     entry.async_on_unload(entry.add_update_listener(_async_update_options))
     _register_services(hass)

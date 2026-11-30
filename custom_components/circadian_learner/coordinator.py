@@ -131,6 +131,7 @@ class CircadianZoneCoordinator(DataUpdateCoordinator[CircadianZoneState]):
         super().__init__(
             hass,
             _LOGGER,
+            config_entry=entry,
             name=f"{DOMAIN}_{self.zone_name}",
             update_interval=timedelta(seconds=UPDATE_INTERVAL_SEC),
         )
