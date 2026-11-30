@@ -1,4 +1,4 @@
-"""Multi-entry ConfigFlow and OptionsFlow for Circadian Learner zones."""
+"""Multi-entry ConfigFlow and OptionsFlowWithReload for Circadian Learner zones."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from homeassistant.config_entries import (
     ConfigEntry,
     ConfigFlow,
     ConfigFlowResult,
-    OptionsFlow,
+    OptionsFlowWithReload,
 )
 from homeassistant.core import callback
 from homeassistant.helpers.selector import (
@@ -87,6 +87,247 @@ def _validate_tier1_fields(
         errors[CONF_MAX_BRIGHTNESS] = "invalid_brightness_range"
 
 
+def _build_zone_schema(
+    defaults: dict[str, Any], *, include_tier2: bool
+) -> vol.Schema:
+    """Build shared Voluptuous schema for Tier 1 setup and Tier 2 options."""
+    agg_default = str(defaults.get(CONF_AGGREGATION, DEFAULT_AGGREGATION))
+    if agg_default not in AGGREGATION_OPTIONS:
+        agg_default = DEFAULT_AGGREGATION
+
+    fields: dict[Any, Any] = {}
+    if not include_tier2:
+        fields[
+            vol.Required(
+                CONF_ZONE_NAME, default=str(defaults.get(CONF_ZONE_NAME, ""))
+            )
+        ] = TextSelector()
+
+    fields.update(
+        {
+            vol.Required(
+                CONF_LIGHTS, default=list(defaults.get(CONF_LIGHTS, []))
+            ): EntitySelector(
+                EntitySelectorConfig(domain="light", multiple=True)
+            ),
+            vol.Required(
+                CONF_SENSORS, default=list(defaults.get(CONF_SENSORS, []))
+            ): EntitySelector(
+                EntitySelectorConfig(
+                    domain="sensor",
+                    device_class="illuminance",
+                    multiple=True,
+                )
+            ),
+            vol.Optional(
+                CONF_AGGREGATION, default=agg_default
+            ): SelectSelector(
+                SelectSelectorConfig(
+                    options=AGGREGATION_OPTIONS,
+                    mode=SelectSelectorMode.DROPDOWN,
+                )
+            ),
+            vol.Optional(
+                CONF_MIN_KELVIN,
+                default=int(defaults.get(CONF_MIN_KELVIN, DEFAULT_MIN_KELVIN)),
+            ): NumberSelector(
+                NumberSelectorConfig(
+                    min=1800,
+                    max=6500,
+                    step=100,
+                    unit_of_measurement="K",
+                    mode=NumberSelectorMode.BOX,
+                )
+            ),
+            vol.Optional(
+                CONF_MAX_KELVIN,
+                default=int(defaults.get(CONF_MAX_KELVIN, DEFAULT_MAX_KELVIN)),
+            ): NumberSelector(
+                NumberSelectorConfig(
+                    min=1800,
+                    max=6500,
+                    step=100,
+                    unit_of_measurement="K",
+                    mode=NumberSelectorMode.BOX,
+                )
+            ),
+            vol.Optional(
+                CONF_MIN_BRIGHTNESS,
+                default=int(
+                    defaults.get(CONF_MIN_BRIGHTNESS, DEFAULT_MIN_BRIGHTNESS)
+                ),
+            ): NumberSelector(
+                NumberSelectorConfig(
+                    min=1,
+                    max=100,
+                    step=1,
+                    unit_of_measurement="%",
+                    mode=NumberSelectorMode.SLIDER,
+                )
+            ),
+            vol.Optional(
+                CONF_MAX_BRIGHTNESS,
+                default=int(
+                    defaults.get(CONF_MAX_BRIGHTNESS, DEFAULT_MAX_BRIGHTNESS)
+                ),
+            ): NumberSelector(
+                NumberSelectorConfig(
+                    min=1,
+                    max=100,
+                    step=1,
+                    unit_of_measurement="%",
+                    mode=NumberSelectorMode.SLIDER,
+                )
+            ),
+        }
+    )
+
+    if include_tier2:
+        speed_default = str(
+            defaults.get(CONF_LEARNING_SPEED, DEFAULT_LEARNING_SPEED)
+        )
+        if speed_default not in LEARNING_SPEED_OPTIONS:
+            speed_default = DEFAULT_LEARNING_SPEED
+
+        fields.update(
+            {
+                vol.Optional(
+                    CONF_MANUAL_TRIGGERS,
+                    default=list(
+                        defaults.get(
+                            CONF_MANUAL_TRIGGERS, DEFAULT_MANUAL_TRIGGERS
+                        )
+                    ),
+                ): EntitySelector(EntitySelectorConfig(multiple=True)),
+                vol.Optional(
+                    CONF_PHI_1,
+                    default=float(defaults.get(CONF_PHI_1, DEFAULT_PHI_1)),
+                ): NumberSelector(
+                    NumberSelectorConfig(
+                        min=0.00,
+                        max=0.95,
+                        step=0.01,
+                        mode=NumberSelectorMode.BOX,
+                    )
+                ),
+                vol.Optional(
+                    CONF_PHI_2,
+                    default=float(defaults.get(CONF_PHI_2, DEFAULT_PHI_2)),
+                ): NumberSelector(
+                    NumberSelectorConfig(
+                        min=0.01,
+                        max=0.96,
+                        step=0.01,
+                        mode=NumberSelectorMode.BOX,
+                    )
+                ),
+                vol.Optional(
+                    CONF_PHI_3,
+                    default=float(defaults.get(CONF_PHI_3, DEFAULT_PHI_3)),
+                ): NumberSelector(
+                    NumberSelectorConfig(
+                        min=0.02,
+                        max=0.98,
+                        step=0.01,
+                        mode=NumberSelectorMode.BOX,
+                    )
+                ),
+                vol.Optional(
+                    CONF_PHI_4,
+                    default=float(defaults.get(CONF_PHI_4, DEFAULT_PHI_4)),
+                ): NumberSelector(
+                    NumberSelectorConfig(
+                        min=0.05,
+                        max=0.99,
+                        step=0.01,
+                        mode=NumberSelectorMode.BOX,
+                    )
+                ),
+                vol.Optional(
+                    CONF_SPREAD_MINUTES,
+                    default=int(
+                        defaults.get(CONF_SPREAD_MINUTES, DEFAULT_SPREAD_MINUTES)
+                    ),
+                ): NumberSelector(
+                    NumberSelectorConfig(
+                        min=15,
+                        max=180,
+                        step=5,
+                        unit_of_measurement="min",
+                        mode=NumberSelectorMode.BOX,
+                    )
+                ),
+                vol.Optional(
+                    CONF_LEARNING_SPEED, default=speed_default
+                ): SelectSelector(
+                    SelectSelectorConfig(
+                        options=LEARNING_SPEED_OPTIONS,
+                        mode=SelectSelectorMode.DROPDOWN,
+                    )
+                ),
+                vol.Optional(
+                    CONF_DAMPING_C,
+                    default=float(defaults.get(CONF_DAMPING_C, DEFAULT_DAMPING_C)),
+                ): NumberSelector(
+                    NumberSelectorConfig(
+                        min=0.10,
+                        max=1.00,
+                        step=0.05,
+                        mode=NumberSelectorMode.BOX,
+                    )
+                ),
+                vol.Optional(
+                    CONF_SLEEP_BRIGHTNESS,
+                    default=int(
+                        defaults.get(
+                            CONF_SLEEP_BRIGHTNESS, DEFAULT_SLEEP_BRIGHTNESS
+                        )
+                    ),
+                ): NumberSelector(
+                    NumberSelectorConfig(
+                        min=1,
+                        max=30,
+                        step=1,
+                        unit_of_measurement="%",
+                        mode=NumberSelectorMode.SLIDER,
+                    )
+                ),
+                vol.Optional(
+                    CONF_SLEEP_KELVIN,
+                    default=int(
+                        defaults.get(CONF_SLEEP_KELVIN, DEFAULT_SLEEP_KELVIN)
+                    ),
+                ): NumberSelector(
+                    NumberSelectorConfig(
+                        min=1800,
+                        max=3000,
+                        step=100,
+                        unit_of_measurement="K",
+                        mode=NumberSelectorMode.BOX,
+                    )
+                ),
+                vol.Optional(
+                    CONF_OVERRIDE_TIMEOUT_MIN,
+                    default=int(
+                        defaults.get(
+                            CONF_OVERRIDE_TIMEOUT_MIN, DEFAULT_OVERRIDE_TIMEOUT_MIN
+                        )
+                    ),
+                ): NumberSelector(
+                    NumberSelectorConfig(
+                        min=0,
+                        max=720,
+                        step=15,
+                        unit_of_measurement="min",
+                        mode=NumberSelectorMode.BOX,
+                    )
+                ),
+            }
+        )
+
+    return vol.Schema(fields)
+
+
 class CircadianLearnerConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle initial setup config flow for a Circadian Learner zone."""
 
@@ -106,8 +347,7 @@ class CircadianLearnerConfigFlow(ConfigFlow, domain=DOMAIN):
             _validate_tier1_fields(user_input, errors)
 
             if not errors:
-                unique_id = zone_name.lower()
-                await self.async_set_unique_id(unique_id)
+                await self.async_set_unique_id(zone_name.lower())
                 self._abort_if_unique_id_configured()
 
                 cleaned_data: dict[str, Any] = {
@@ -132,92 +372,10 @@ class CircadianLearnerConfigFlow(ConfigFlow, domain=DOMAIN):
                 }
                 return self.async_create_entry(title=zone_name, data=cleaned_data)
 
-        defaults = user_input or {}
-        schema = vol.Schema(
-            {
-                vol.Required(
-                    CONF_ZONE_NAME, default=defaults.get(CONF_ZONE_NAME, "")
-                ): TextSelector(),
-                vol.Required(
-                    CONF_LIGHTS, default=defaults.get(CONF_LIGHTS, [])
-                ): EntitySelector(
-                    EntitySelectorConfig(domain="light", multiple=True)
-                ),
-                vol.Required(
-                    CONF_SENSORS, default=defaults.get(CONF_SENSORS, [])
-                ): EntitySelector(
-                    EntitySelectorConfig(
-                        domain="sensor",
-                        device_class="illuminance",
-                        multiple=True,
-                    )
-                ),
-                vol.Optional(
-                    CONF_AGGREGATION,
-                    default=defaults.get(CONF_AGGREGATION, DEFAULT_AGGREGATION),
-                ): SelectSelector(
-                    SelectSelectorConfig(
-                        options=AGGREGATION_OPTIONS,
-                        mode=SelectSelectorMode.DROPDOWN,
-                    )
-                ),
-                vol.Optional(
-                    CONF_MIN_KELVIN,
-                    default=defaults.get(CONF_MIN_KELVIN, DEFAULT_MIN_KELVIN),
-                ): NumberSelector(
-                    NumberSelectorConfig(
-                        min=1800,
-                        max=6500,
-                        step=100,
-                        unit_of_measurement="K",
-                        mode=NumberSelectorMode.BOX,
-                    )
-                ),
-                vol.Optional(
-                    CONF_MAX_KELVIN,
-                    default=defaults.get(CONF_MAX_KELVIN, DEFAULT_MAX_KELVIN),
-                ): NumberSelector(
-                    NumberSelectorConfig(
-                        min=1800,
-                        max=6500,
-                        step=100,
-                        unit_of_measurement="K",
-                        mode=NumberSelectorMode.BOX,
-                    )
-                ),
-                vol.Optional(
-                    CONF_MIN_BRIGHTNESS,
-                    default=defaults.get(
-                        CONF_MIN_BRIGHTNESS, DEFAULT_MIN_BRIGHTNESS
-                    ),
-                ): NumberSelector(
-                    NumberSelectorConfig(
-                        min=1,
-                        max=100,
-                        step=1,
-                        unit_of_measurement="%",
-                        mode=NumberSelectorMode.SLIDER,
-                    )
-                ),
-                vol.Optional(
-                    CONF_MAX_BRIGHTNESS,
-                    default=defaults.get(
-                        CONF_MAX_BRIGHTNESS, DEFAULT_MAX_BRIGHTNESS
-                    ),
-                ): NumberSelector(
-                    NumberSelectorConfig(
-                        min=1,
-                        max=100,
-                        step=1,
-                        unit_of_measurement="%",
-                        mode=NumberSelectorMode.SLIDER,
-                    )
-                ),
-            }
-        )
-
         return self.async_show_form(
-            step_id="user", data_schema=schema, errors=errors
+            step_id="user",
+            data_schema=_build_zone_schema(user_input or {}, include_tier2=False),
+            errors=errors,
         )
 
     @staticmethod
@@ -229,8 +387,8 @@ class CircadianLearnerConfigFlow(ConfigFlow, domain=DOMAIN):
         return CircadianLearnerOptionsFlow()
 
 
-class CircadianLearnerOptionsFlow(OptionsFlow):
-    """Handle Tier 2 zone tuning options flow."""
+class CircadianLearnerOptionsFlow(OptionsFlowWithReload):
+    """Handle Tier 2 zone tuning options flow with automatic entry reload."""
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
@@ -302,208 +460,8 @@ class CircadianLearnerOptionsFlow(OptionsFlow):
                 return self.async_create_entry(title="", data=cleaned_options)
 
         defaults = user_input if user_input is not None else current
-        schema = vol.Schema(
-            {
-                vol.Required(
-                    CONF_LIGHTS, default=defaults.get(CONF_LIGHTS, [])
-                ): EntitySelector(
-                    EntitySelectorConfig(domain="light", multiple=True)
-                ),
-                vol.Required(
-                    CONF_SENSORS, default=defaults.get(CONF_SENSORS, [])
-                ): EntitySelector(
-                    EntitySelectorConfig(
-                        domain="sensor",
-                        device_class="illuminance",
-                        multiple=True,
-                    )
-                ),
-                vol.Optional(
-                    CONF_AGGREGATION,
-                    default=defaults.get(CONF_AGGREGATION, DEFAULT_AGGREGATION),
-                ): SelectSelector(
-                    SelectSelectorConfig(
-                        options=AGGREGATION_OPTIONS,
-                        mode=SelectSelectorMode.DROPDOWN,
-                    )
-                ),
-                vol.Optional(
-                    CONF_MIN_KELVIN,
-                    default=defaults.get(CONF_MIN_KELVIN, DEFAULT_MIN_KELVIN),
-                ): NumberSelector(
-                    NumberSelectorConfig(
-                        min=1800,
-                        max=6500,
-                        step=100,
-                        unit_of_measurement="K",
-                        mode=NumberSelectorMode.BOX,
-                    )
-                ),
-                vol.Optional(
-                    CONF_MAX_KELVIN,
-                    default=defaults.get(CONF_MAX_KELVIN, DEFAULT_MAX_KELVIN),
-                ): NumberSelector(
-                    NumberSelectorConfig(
-                        min=1800,
-                        max=6500,
-                        step=100,
-                        unit_of_measurement="K",
-                        mode=NumberSelectorMode.BOX,
-                    )
-                ),
-                vol.Optional(
-                    CONF_MIN_BRIGHTNESS,
-                    default=defaults.get(
-                        CONF_MIN_BRIGHTNESS, DEFAULT_MIN_BRIGHTNESS
-                    ),
-                ): NumberSelector(
-                    NumberSelectorConfig(
-                        min=1,
-                        max=100,
-                        step=1,
-                        unit_of_measurement="%",
-                        mode=NumberSelectorMode.SLIDER,
-                    )
-                ),
-                vol.Optional(
-                    CONF_MAX_BRIGHTNESS,
-                    default=defaults.get(
-                        CONF_MAX_BRIGHTNESS, DEFAULT_MAX_BRIGHTNESS
-                    ),
-                ): NumberSelector(
-                    NumberSelectorConfig(
-                        min=1,
-                        max=100,
-                        step=1,
-                        unit_of_measurement="%",
-                        mode=NumberSelectorMode.SLIDER,
-                    )
-                ),
-                vol.Optional(
-                    CONF_MANUAL_TRIGGERS,
-                    default=defaults.get(
-                        CONF_MANUAL_TRIGGERS, DEFAULT_MANUAL_TRIGGERS
-                    ),
-                ): EntitySelector(EntitySelectorConfig(multiple=True)),
-                vol.Optional(
-                    CONF_PHI_1, default=defaults.get(CONF_PHI_1, DEFAULT_PHI_1)
-                ): NumberSelector(
-                    NumberSelectorConfig(
-                        min=0.00,
-                        max=0.95,
-                        step=0.01,
-                        mode=NumberSelectorMode.BOX,
-                    )
-                ),
-                vol.Optional(
-                    CONF_PHI_2, default=defaults.get(CONF_PHI_2, DEFAULT_PHI_2)
-                ): NumberSelector(
-                    NumberSelectorConfig(
-                        min=0.01,
-                        max=0.96,
-                        step=0.01,
-                        mode=NumberSelectorMode.BOX,
-                    )
-                ),
-                vol.Optional(
-                    CONF_PHI_3, default=defaults.get(CONF_PHI_3, DEFAULT_PHI_3)
-                ): NumberSelector(
-                    NumberSelectorConfig(
-                        min=0.02,
-                        max=0.98,
-                        step=0.01,
-                        mode=NumberSelectorMode.BOX,
-                    )
-                ),
-                vol.Optional(
-                    CONF_PHI_4, default=defaults.get(CONF_PHI_4, DEFAULT_PHI_4)
-                ): NumberSelector(
-                    NumberSelectorConfig(
-                        min=0.05,
-                        max=0.99,
-                        step=0.01,
-                        mode=NumberSelectorMode.BOX,
-                    )
-                ),
-                vol.Optional(
-                    CONF_SPREAD_MINUTES,
-                    default=defaults.get(
-                        CONF_SPREAD_MINUTES, DEFAULT_SPREAD_MINUTES
-                    ),
-                ): NumberSelector(
-                    NumberSelectorConfig(
-                        min=15,
-                        max=180,
-                        step=5,
-                        unit_of_measurement="min",
-                        mode=NumberSelectorMode.BOX,
-                    )
-                ),
-                vol.Optional(
-                    CONF_LEARNING_SPEED,
-                    default=defaults.get(
-                        CONF_LEARNING_SPEED, DEFAULT_LEARNING_SPEED
-                    ),
-                ): SelectSelector(
-                    SelectSelectorConfig(
-                        options=LEARNING_SPEED_OPTIONS,
-                        mode=SelectSelectorMode.DROPDOWN,
-                    )
-                ),
-                vol.Optional(
-                    CONF_DAMPING_C,
-                    default=defaults.get(CONF_DAMPING_C, DEFAULT_DAMPING_C),
-                ): NumberSelector(
-                    NumberSelectorConfig(
-                        min=0.10,
-                        max=1.00,
-                        step=0.05,
-                        mode=NumberSelectorMode.BOX,
-                    )
-                ),
-                vol.Optional(
-                    CONF_SLEEP_BRIGHTNESS,
-                    default=defaults.get(
-                        CONF_SLEEP_BRIGHTNESS, DEFAULT_SLEEP_BRIGHTNESS
-                    ),
-                ): NumberSelector(
-                    NumberSelectorConfig(
-                        min=1,
-                        max=30,
-                        step=1,
-                        unit_of_measurement="%",
-                        mode=NumberSelectorMode.SLIDER,
-                    )
-                ),
-                vol.Optional(
-                    CONF_SLEEP_KELVIN,
-                    default=defaults.get(CONF_SLEEP_KELVIN, DEFAULT_SLEEP_KELVIN),
-                ): NumberSelector(
-                    NumberSelectorConfig(
-                        min=1800,
-                        max=3000,
-                        step=100,
-                        unit_of_measurement="K",
-                        mode=NumberSelectorMode.BOX,
-                    )
-                ),
-                vol.Optional(
-                    CONF_OVERRIDE_TIMEOUT_MIN,
-                    default=defaults.get(
-                        CONF_OVERRIDE_TIMEOUT_MIN, DEFAULT_OVERRIDE_TIMEOUT_MIN
-                    ),
-                ): NumberSelector(
-                    NumberSelectorConfig(
-                        min=0,
-                        max=720,
-                        step=15,
-                        unit_of_measurement="min",
-                        mode=NumberSelectorMode.BOX,
-                    )
-                ),
-            }
-        )
-
         return self.async_show_form(
-            step_id="init", data_schema=schema, errors=errors
+            step_id="init",
+            data_schema=_build_zone_schema(defaults, include_tier2=True),
+            errors=errors,
         )

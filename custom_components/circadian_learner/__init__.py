@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-import logging
 from typing import Any
 
 import voluptuous as vol
@@ -19,6 +18,7 @@ from homeassistant.helpers import (
 )
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.storage import Store
+from homeassistant.helpers.typing import ConfigType
 
 from .const import (
     ATTR_ENTRY_ID,
@@ -44,12 +44,12 @@ from .controller import CircadianZoneController
 from .coordinator import CircadianZoneCoordinator
 from .learner import CircadianLearnerModel
 
-_LOGGER = logging.getLogger(__name__)
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 
 @dataclass(slots=True)
 class CircadianZoneRuntime:
-    """Runtime container stored in hass.data[DOMAIN][entry.entry_id]."""
+    """Runtime container stored on entry.runtime_data."""
 
     entry: ConfigEntry
     learner: CircadianLearnerModel
@@ -83,9 +83,12 @@ def _resolve_target_runtimes(
     hass: HomeAssistant, call: ServiceCall
 ) -> list[CircadianZoneRuntime]:
     """Resolve target CircadianZoneRuntime instances from entry_id, entity_id, or device_id."""
-    domain_data: dict[str, CircadianZoneRuntime] = hass.data.get(DOMAIN, {})
+    entries: list[CircadianConfigEntry] = hass.config_entries.async_loaded_entries(
+        DOMAIN
+    )
+    domain_data = {entry.entry_id: entry.runtime_data for entry in entries}
     if not domain_data:
-        raise ServiceValidationError("No Circadian Learner zones are configured.")
+        raise ServiceValidationError("No Circadian Learner zones are loaded.")
 
     matched_entry_ids: set[str] = set()
 
@@ -141,12 +144,11 @@ def _resolve_target_runtimes(
 
 
 def _register_services(hass: HomeAssistant) -> None:
-    """Register domain-level services once."""
+    """Register domain-level services once at integration setup."""
     if not hass.services.has_service(DOMAIN, SERVICE_RESYNC_ZONE):
 
         async def _handle_resync_zone(call: ServiceCall) -> None:
-            runtimes = _resolve_target_runtimes(hass, call)
-            for runtime in runtimes:
+            for runtime in _resolve_target_runtimes(hass, call):
                 await runtime.controller.async_resync_zone()
 
         hass.services.async_register(
@@ -174,14 +176,8 @@ def _register_services(hass: HomeAssistant) -> None:
                     runtime.coordinator.adaptive_lighting
                     and runtime.coordinator.data is not None
                 ):
-                    active_lights = [
-                        lid
-                        for lid in runtime.controller.lights
-                        if runtime.hass.states.get(lid) is not None
-                        and runtime.hass.states.get(lid).state == "on"  # type: ignore[union-attr]
-                    ]
                     await runtime.controller.async_apply_targets(
-                        active_lights,
+                        runtime.controller.get_active_lights(),
                         transition=INITIAL_TURN_ON_TRANSITION,
                         respect_overrides=True,
                         state_override=runtime.coordinator.data,
@@ -195,18 +191,16 @@ def _register_services(hass: HomeAssistant) -> None:
         )
 
 
-async def _async_update_options(
-    hass: HomeAssistant, entry: CircadianConfigEntry
-) -> None:
-    """Reload config entry when Tier 2 options are updated."""
-    await hass.config_entries.async_reload(entry.entry_id)
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Set up the Circadian Learner component and register services."""
+    _register_services(hass)
+    return True
 
 
 async def async_setup_entry(
     hass: HomeAssistant, entry: CircadianConfigEntry
 ) -> bool:
     """Set up a Circadian Learner zone from a config entry."""
-    hass.data.setdefault(DOMAIN, {})
     cfg: dict[str, Any] = {**entry.data, **entry.options}
 
     zone_name = str(cfg[CONF_ZONE_NAME]).strip()
@@ -239,31 +233,24 @@ async def async_setup_entry(
     )
     coordinator.controller = controller
 
-    device_info = DeviceInfo(
-        identifiers={(DOMAIN, entry.entry_id)},
-        name=zone_name,
-        manufacturer="Circadian Learner",
-        model="Adaptive Circadian Zone",
-    )
-
-    runtime = CircadianZoneRuntime(
+    entry.runtime_data = CircadianZoneRuntime(
         entry=entry,
         learner=learner,
         coordinator=coordinator,
         controller=controller,
-        device_info=device_info,
+        device_info=DeviceInfo(
+            identifiers={(DOMAIN, entry.entry_id)},
+            name=zone_name,
+            manufacturer="Circadian Learner",
+            model="Adaptive Circadian Zone",
+        ),
     )
-    entry.runtime_data = runtime
-    hass.data[DOMAIN][entry.entry_id] = runtime
 
     coordinator.async_setup_listeners()
     controller.async_setup()
 
     await coordinator.async_config_entry_first_refresh()
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-
-    entry.async_on_unload(entry.add_update_listener(_async_update_options))
-    _register_services(hass)
 
     return True
 
@@ -274,17 +261,8 @@ async def async_unload_entry(
     """Unload a Circadian Learner zone config entry cleanly."""
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unload_ok:
-        runtime: CircadianZoneRuntime | None = hass.data.get(DOMAIN, {}).pop(
-            entry.entry_id, None
-        )
-        if runtime is not None:
-            runtime.controller.async_shutdown()
-            runtime.coordinator.async_shutdown_listeners()
-
-        if not hass.data.get(DOMAIN):
-            hass.services.async_remove(DOMAIN, SERVICE_RESYNC_ZONE)
-            hass.services.async_remove(DOMAIN, SERVICE_RESET_LEARNING)
-
+        entry.runtime_data.controller.async_shutdown()
+        entry.runtime_data.coordinator.async_shutdown_listeners()
     return unload_ok
 
 

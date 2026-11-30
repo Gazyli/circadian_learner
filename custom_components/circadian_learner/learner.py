@@ -133,19 +133,16 @@ class CircadianLearnerModel:
 
     async def async_save(self) -> None:
         """Persist current learner state immediately to .storage."""
-        payload: dict[str, Any] = {
-            "profile": self.profile,
-            "lux_threshold": round(self.lux_threshold, 1),
-            "brightness_overrides": [
-                pt.to_dict() for pt in self.brightness_overrides
-            ],
-            "kelvin_overrides": [pt.to_dict() for pt in self.kelvin_overrides],
-        }
-        await self._store.async_save(payload)
-
-    async def async_remove_storage(self) -> None:
-        """Remove persisted store file when config entry is deleted."""
-        await self._store.async_remove()
+        await self._store.async_save(
+            {
+                "profile": self.profile,
+                "lux_threshold": round(self.lux_threshold, 1),
+                "brightness_overrides": [
+                    pt.to_dict() for pt in self.brightness_overrides
+                ],
+                "kelvin_overrides": [pt.to_dict() for pt in self.kelvin_overrides],
+            }
+        )
 
     def _predict_delta(self, phi: float, points: list[OverridePoint]) -> float:
         """Compute confidence-damped Nadaraya-Watson circular regression estimate."""
@@ -157,9 +154,7 @@ class CircadianLearnerModel:
         weighted_delta_sum = 0.0
 
         for pt in points:
-            dist = circular_distance(phi, pt.phi)
-            k_val = gaussian_kernel(dist, sigma)
-            wk = pt.weight * k_val
+            wk = pt.weight * gaussian_kernel(circular_distance(phi, pt.phi), sigma)
             total_weight += wk
             weighted_delta_sum += wk * pt.delta
 
@@ -167,8 +162,7 @@ class CircadianLearnerModel:
             return 0.0
 
         damping = total_weight / (self.damping_c + total_weight)
-        mean_delta = weighted_delta_sum / (total_weight + EPSILON)
-        return damping * mean_delta
+        return damping * (weighted_delta_sum / (total_weight + EPSILON))
 
     def predict_brightness_delta(self, phi: float) -> float:
         """Return predicted brightness percentage delta at phase phi."""
@@ -191,16 +185,11 @@ class CircadianLearnerModel:
 
         surviving: list[OverridePoint] = []
         for pt in points:
-            dist = circular_distance(phi_norm, pt.phi)
-            k_val = gaussian_kernel(dist, sigma)
+            k_val = gaussian_kernel(circular_distance(phi_norm, pt.phi), sigma)
             new_weight = pt.weight * (1.0 - gamma * k_val)
             if new_weight >= DROPOUT_WEIGHT_MIN:
                 surviving.append(
-                    OverridePoint(
-                        phi=pt.phi,
-                        delta=pt.delta,
-                        weight=new_weight,
-                    )
+                    OverridePoint(phi=pt.phi, delta=pt.delta, weight=new_weight)
                 )
 
         surviving.append(
@@ -212,7 +201,6 @@ class CircadianLearnerModel:
         )
 
         if len(surviving) > MAX_STORED_POINTS:
-            # Keep highest-weight points; reverse index preserves newer points on ties
             indexed = list(enumerate(surviving))
             indexed.sort(key=lambda pair: (pair[1].weight, pair[0]), reverse=True)
             surviving = [pair[1] for pair in indexed[:MAX_STORED_POINTS]]
@@ -227,8 +215,7 @@ class CircadianLearnerModel:
         num_bulbs: int,
     ) -> None:
         """Commit a settled, dwell-verified brightness override observation."""
-        scale = max(1, num_bulbs)
-        delta_new = (user_brightness - base_brightness) / scale
+        delta_new = (user_brightness - base_brightness) / max(1, num_bulbs)
         self.brightness_overrides = self._commit_point(
             self.brightness_overrides, phi_0, delta_new
         )
@@ -249,8 +236,7 @@ class CircadianLearnerModel:
         num_bulbs: int,
     ) -> None:
         """Commit a settled, dwell-verified Kelvin override observation."""
-        scale = max(1, num_bulbs)
-        delta_new = (user_kelvin - base_kelvin) / scale
+        delta_new = (user_kelvin - base_kelvin) / max(1, num_bulbs)
         self.kelvin_overrides = self._commit_point(
             self.kelvin_overrides, phi_0, delta_new
         )
@@ -278,10 +264,9 @@ class CircadianLearnerModel:
 
     async def async_set_lux_threshold(self, value: float) -> float:
         """Manually set and persist lux threshold from UI/number entity."""
-        clamped = round(
+        self.lux_threshold = round(
             min(MAX_LUX_THRESHOLD, max(MIN_LUX_THRESHOLD, float(value))), 1
         )
-        self.lux_threshold = clamped
         await self.async_save()
         return self.lux_threshold
 
@@ -303,13 +288,6 @@ class CircadianLearnerModel:
         self.lux_threshold = round(
             min(MAX_LUX_THRESHOLD, max(MIN_LUX_THRESHOLD, updated)), 1
         )
-        _LOGGER.debug(
-            "[%s] Too dark update: L_agg=%.1f -> L_target=%.1f -> L_th=%.1f",
-            self.entry_id,
-            lux_agg,
-            target,
-            self.lux_threshold,
-        )
         await self.async_save()
         return True
 
@@ -323,13 +301,6 @@ class CircadianLearnerModel:
         )
         self.lux_threshold = round(
             min(MAX_LUX_THRESHOLD, max(MIN_LUX_THRESHOLD, updated)), 1
-        )
-        _LOGGER.debug(
-            "[%s] Too bright update: L_pre_on=%.1f -> L_target=%.1f -> L_th=%.1f",
-            self.entry_id,
-            pre_on_lux,
-            target,
-            self.lux_threshold,
         )
         await self.async_save()
         return True

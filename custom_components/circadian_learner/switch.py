@@ -22,7 +22,7 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up adaptive_lighting and sleep_mode switches for a zone."""
-    runtime: CircadianZoneRuntime = entry.runtime_data
+    runtime = entry.runtime_data
     async_add_entities(
         [
             CircadianAdaptiveLightingSwitch(runtime),
@@ -38,7 +38,6 @@ class CircadianAdaptiveLightingSwitch(
 
     _attr_has_entity_name = True
     _attr_translation_key = "adaptive_lighting"
-    _attr_name = "Adaptive lighting"
     _attr_icon = "mdi:theme-light-dark"
 
     def __init__(self, runtime: CircadianZoneRuntime) -> None:
@@ -52,10 +51,9 @@ class CircadianAdaptiveLightingSwitch(
         """Restore prior switch state (defaults to ON)."""
         await super().async_added_to_hass()
         last_state = await self.async_get_last_state()
-        if last_state is not None:
-            self.coordinator.adaptive_lighting = last_state.state == STATE_ON
-        else:
-            self.coordinator.adaptive_lighting = True
+        self.coordinator.adaptive_lighting = (
+            True if last_state is None else last_state.state == STATE_ON
+        )
 
     @property
     def is_on(self) -> bool:
@@ -64,7 +62,7 @@ class CircadianAdaptiveLightingSwitch(
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        """Expose required solar, target, learned threshold, and override diagnostics."""
+        """Expose solar, target, learned threshold, and override diagnostics."""
         data = self.coordinator.data
         solar_phase = (
             round(data.solar_phase, 4)
@@ -107,15 +105,8 @@ class CircadianAdaptiveLightingSwitch(
         self._runtime.controller.cancel_all_timers()
         self._runtime.controller.clear_all_overrides()
         await self.coordinator.async_refresh()
-
-        active_lights = [
-            lid
-            for lid in self._runtime.controller.lights
-            if self.hass.states.get(lid) is not None
-            and self.hass.states.get(lid).state == STATE_ON  # type: ignore[union-attr]
-        ]
         await self._runtime.controller.async_apply_targets(
-            active_lights,
+            self._runtime.controller.get_active_lights(),
             transition=INITIAL_TURN_ON_TRANSITION,
             respect_overrides=False,
         )
@@ -136,7 +127,6 @@ class CircadianSleepModeSwitch(
 
     _attr_has_entity_name = True
     _attr_translation_key = "sleep_mode"
-    _attr_name = "Sleep mode"
     _attr_icon = "mdi:weather-night"
 
     def __init__(self, runtime: CircadianZoneRuntime) -> None:
@@ -150,10 +140,9 @@ class CircadianSleepModeSwitch(
         """Restore prior sleep mode state (defaults to OFF)."""
         await super().async_added_to_hass()
         last_state = await self.async_get_last_state()
-        if last_state is not None:
-            self.coordinator.sleep_mode = last_state.state == STATE_ON
-        else:
-            self.coordinator.sleep_mode = False
+        self.coordinator.sleep_mode = (
+            False if last_state is None else last_state.state == STATE_ON
+        )
 
     @property
     def is_on(self) -> bool:
@@ -166,15 +155,8 @@ class CircadianSleepModeSwitch(
         self._runtime.controller.cancel_all_timers()
         self._runtime.controller.clear_all_overrides()
         await self.coordinator.async_refresh()
-
-        active_lights = [
-            lid
-            for lid in self._runtime.controller.lights
-            if self.hass.states.get(lid) is not None
-            and self.hass.states.get(lid).state == STATE_ON  # type: ignore[union-attr]
-        ]
         await self._runtime.controller.async_apply_targets(
-            active_lights,
+            self._runtime.controller.get_active_lights(),
             transition=INITIAL_TURN_ON_TRANSITION,
             respect_overrides=False,
         )
@@ -184,16 +166,9 @@ class CircadianSleepModeSwitch(
         """Deactivate sleep mode, resume learning, and restore circadian targets."""
         self.coordinator.sleep_mode = False
         await self.coordinator.async_refresh()
-
         if self.coordinator.adaptive_lighting:
-            active_lights = [
-                lid
-                for lid in self._runtime.controller.lights
-                if self.hass.states.get(lid) is not None
-                and self.hass.states.get(lid).state == STATE_ON  # type: ignore[union-attr]
-            ]
             await self._runtime.controller.async_apply_targets(
-                active_lights,
+                self._runtime.controller.get_active_lights(),
                 transition=RESYNC_TRANSITION,
                 respect_overrides=False,
             )

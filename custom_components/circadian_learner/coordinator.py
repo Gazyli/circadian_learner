@@ -22,7 +22,6 @@ from .const import (
     AGGREGATION_GEOMEAN,
     AGGREGATION_MEAN,
     AGGREGATION_MEDIAN,
-    AGGREGATION_MIN,
     CONF_AGGREGATION,
     CONF_LIGHTS,
     CONF_MAX_BRIGHTNESS,
@@ -114,11 +113,9 @@ class CircadianZoneCoordinator(DataUpdateCoordinator[CircadianZoneState]):
             cfg.get(CONF_SLEEP_KELVIN, DEFAULT_SLEEP_KELVIN)
         )
 
-        # Master mode flags (restored by switch entities during platform setup)
         self.adaptive_lighting: bool = True
         self.sleep_mode: bool = False
 
-        # Gatekeeper state
         self._lighting_needed: bool = True
         self._pre_on_lux: float | None = None
         self._last_all_lights_off_ts: float | None = None
@@ -221,10 +218,8 @@ class CircadianZoneCoordinator(DataUpdateCoordinator[CircadianZoneState]):
     @callback
     def _handle_sensor_state_change(self, event: Event) -> None:
         """Re-evaluate gatekeeper whenever any zone illuminance sensor updates."""
-        prev = self._lighting_needed
-        current = self.evaluate_lighting_needed()
-        if current != prev or self.data is not None:
-            self.async_set_updated_data(self._build_state())
+        self.evaluate_lighting_needed()
+        self.async_set_updated_data(self._build_state())
 
     @callback
     def snapshot_pre_on_lux(self) -> None:
@@ -238,8 +233,7 @@ class CircadianZoneCoordinator(DataUpdateCoordinator[CircadianZoneState]):
         """Latch lighting_needed=True immediately when any zone light turns on."""
         self._cancel_unlatch_timer()
         self._last_all_lights_off_ts = None
-        if not self._lighting_needed:
-            self._lighting_needed = True
+        self._lighting_needed = True
         if self.data is not None:
             self.async_set_updated_data(self._build_state())
 
@@ -345,7 +339,6 @@ class CircadianZoneCoordinator(DataUpdateCoordinator[CircadianZoneState]):
 
             if next_dawn is not None and next_dusk is not None:
                 if next_dusk < next_dawn:
-                    # Daytime interval [t_dawn, t_dusk): next_dawn rolled to tomorrow
                     t_dusk = next_dusk
                     t_dawn = next_dawn - timedelta(days=1)
                     span = (t_dusk - t_dawn).total_seconds()
@@ -354,7 +347,6 @@ class CircadianZoneCoordinator(DataUpdateCoordinator[CircadianZoneState]):
                         phi = 0.5 * (elapsed / span)
                         return min(1.0 - EPSILON, max(0.0, phi))
                 else:
-                    # Nighttime interval [t_dusk, t_next_dawn): next_dusk rolled forward
                     t_dusk = next_dusk - timedelta(days=1)
                     span = (next_dawn - t_dusk).total_seconds()
                     if span > 0:
@@ -362,7 +354,6 @@ class CircadianZoneCoordinator(DataUpdateCoordinator[CircadianZoneState]):
                         phi = 0.5 + 0.5 * (elapsed / span)
                         return min(1.0 - EPSILON, max(0.0, phi))
 
-        # Fallback: local wall-clock midnight fraction
         local_now = dt_util.as_local(now)
         midnight = local_now.replace(hour=0, minute=0, second=0, microsecond=0)
         phi = (local_now - midnight).total_seconds() / 86400.0
@@ -423,9 +414,8 @@ class CircadianZoneCoordinator(DataUpdateCoordinator[CircadianZoneState]):
                 min(self.max_kelvin, max(self.min_kelvin, base_k + delta_k))
             )
 
-        lux = self.evaluate_lighting_needed() and self._compute_aggregated_lux()
-        if lux is None:
-            lux = self._compute_aggregated_lux()
+        self.evaluate_lighting_needed()
+        lux = self._compute_aggregated_lux()
 
         return CircadianZoneState(
             solar_phase=phi,
