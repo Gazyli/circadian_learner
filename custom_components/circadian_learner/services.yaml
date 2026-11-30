@@ -1,0 +1,65 @@
+resync_zone:
+  name: Resync zone
+  description: >-
+    Cancels pending debounce and dwell timers, clears active manual overrides,
+    and smoothly transitions all active lights in the zone back to circadian autopilot.
+  fields:
+    entry_id:
+      name: Config Entry ID
+      description: Optional config entry ID of the target zone.
+      required: false
+      selector:
+        text:
+    entity_id:
+      name: Entity
+      description: Target zone entity (or light/sensor belonging to the zone).
+      required: false
+      selector:
+        entity:
+    device_id:
+      name: Device
+      description: Target Circadian Learner zone device.
+      required: false
+      selector:
+        device:
+          integration: circadian_learner
+
+reset_learning:
+  name: Reset learning
+  description: >-
+    Clears stored brightness/Kelvin override points and/or resets the learned
+    illuminance threshold back to its default value.
+  fields:
+    entry_id:
+      name: Config Entry ID
+      description: Optional config entry ID of the target zone.
+      required: false
+      selector:
+        text:
+    entity_id:
+      name: Entity
+      description: Target zone entity (or light/sensor belonging to the zone).
+      required: false
+      selector:
+        entity:
+    device_id:
+      name: Device
+      description: Target Circadian Learner zone device.
+      required: false
+      selector:
+        device:
+          integration: circadian_learner
+    reset_curves:
+      name: Reset curves
+      description: Clear all learned brightness and color temperature override points.
+      required: false
+      default: true
+      selector:
+        boolean:
+    reset_lux_threshold:
+      name: Reset lux threshold
+      description: Reset the learned gatekeeper illuminance threshold to 3.0 lx.
+      required: false
+      default: true
+      selector:
+        boolean:

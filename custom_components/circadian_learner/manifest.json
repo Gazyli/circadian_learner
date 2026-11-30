@@ -1,0 +1,12 @@
+{
+  "domain": "circadian_learner",
+  "name": "Circadian Learner",
+  "codeowners": ["@gazyli"],
+  "config_flow": true,
+  "dependencies": ["sun"],
+  "documentation": "https://github.com/Gazyli/circadian_learner",
+  "iot_class": "calculated",
+  "issue_tracker": "https://github.com/Gazyli/circadian_learner/issues",
+  "requirements": [],
+  "version": "0.1.0"
+}

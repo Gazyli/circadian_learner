@@ -1,0 +1,90 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Configure Circadian Learner Zone",
+        "description": "Define a logical lighting zone, target lights, illuminance gatekeepers, and baseline circadian bounds.",
+        "data": {
+          "zone_name": "Zone name",
+          "lights": "Target lights",
+          "sensors": "Illuminance sensors",
+          "aggregation": "Sensor aggregation",
+          "min_kelvin": "Minimum color temperature (night)",
+          "max_kelvin": "Maximum color temperature (midday)",
+          "min_brightness": "Minimum brightness (night)",
+          "max_brightness": "Maximum brightness (daytime plateau)"
+        }
+      }
+    },
+    "error": {
+      "empty_zone_name": "Zone name cannot be empty.",
+      "no_lights": "Select at least one target light.",
+      "no_sensors": "Select at least one illuminance sensor.",
+      "invalid_kelvin_range": "Maximum Kelvin must be greater than or equal to Minimum Kelvin.",
+      "invalid_brightness_range": "Maximum brightness must be greater than or equal to Minimum brightness."
+    },
+    "abort": {
+      "already_configured": "A zone with this name is already configured."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Tune Circadian Learner Zone",
+        "description": "Configure solar phase breakpoints, kernel learning parameters, manual remote triggers, and sleep mode.",
+        "data": {
+          "lights": "Target lights",
+          "sensors": "Illuminance sensors",
+          "aggregation": "Sensor aggregation",
+          "min_kelvin": "Minimum color temperature (night)",
+          "max_kelvin": "Maximum color temperature (midday)",
+          "min_brightness": "Minimum brightness (night)",
+          "max_brightness": "Maximum brightness (daytime plateau)",
+          "manual_triggers": "Manual remote / button triggers",
+          "phi_1": "Morning ramp start (phi_1)",
+          "phi_2": "Daytime plateau start (phi_2)",
+          "phi_3": "Evening dim ramp start (phi_3)",
+          "phi_4": "Night brightness floor reached (phi_4)",
+          "spread_minutes": "Gaussian kernel width (spread_minutes)",
+          "learning_speed": "Learning speed",
+          "damping_c": "Confidence damping constant (c)",
+          "sleep_brightness": "Sleep mode brightness",
+          "sleep_kelvin": "Sleep mode color temperature",
+          "override_timeout_min": "Override auto-clear timeout (0 = hold until off)"
+        }
+      }
+    },
+    "error": {
+      "no_lights": "Select at least one target light.",
+      "no_sensors": "Select at least one illuminance sensor.",
+      "invalid_kelvin_range": "Maximum Kelvin must be greater than or equal to Minimum Kelvin.",
+      "invalid_brightness_range": "Maximum brightness must be greater than or equal to Minimum brightness.",
+      "invalid_phi_order": "Phase breakpoints must satisfy 0.0 <= phi_1 < phi_2 < phi_3 < phi_4 < 1.0."
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "lighting_needed": {
+        "name": "Lighting needed"
+      }
+    },
+    "switch": {
+      "adaptive_lighting": {
+        "name": "Adaptive lighting"
+      },
+      "sleep_mode": {
+        "name": "Sleep mode"
+      }
+    },
+    "button": {
+      "resync_zone": {
+        "name": "Resync zone"
+      }
+    },
+    "number": {
+      "lux_threshold": {
+        "name": "Lux threshold"
+      }
+    }
+  }
+}
