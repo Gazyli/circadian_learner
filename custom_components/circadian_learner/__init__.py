@@ -196,6 +196,12 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     _register_services(hass)
     return True
 
+async def _async_update_options(
+    hass: HomeAssistant, entry: CircadianConfigEntry
+) -> None:
+    """Reload config entry when Tier 2 options are updated."""
+    await hass.config_entries.async_reload(entry.entry_id)
+
 
 async def async_setup_entry(
     hass: HomeAssistant, entry: CircadianConfigEntry
@@ -251,6 +257,8 @@ async def async_setup_entry(
 
     await coordinator.async_config_entry_first_refresh()
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+
+    entry.async_on_unload(entry.add_update_listener(_async_update_options))
 
     return True
 

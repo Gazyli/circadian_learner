@@ -1,5 +1,3 @@
-"""Multi-entry ConfigFlow and OptionsFlowWithReload for Circadian Learner zones."""
-
 from __future__ import annotations
 
 from typing import Any
@@ -10,7 +8,7 @@ from homeassistant.config_entries import (
     ConfigEntry,
     ConfigFlow,
     ConfigFlowResult,
-    OptionsFlowWithReload,
+    OptionsFlow,
 )
 from homeassistant.core import callback
 from homeassistant.helpers.selector import (
@@ -87,32 +85,18 @@ def _validate_tier1_fields(
         errors[CONF_MAX_BRIGHTNESS] = "invalid_brightness_range"
 
 
-def _build_zone_schema(
-    defaults: dict[str, Any], *, include_tier2: bool
-) -> vol.Schema:
-    """Build shared Voluptuous schema for Tier 1 setup and Tier 2 options."""
-    agg_default = str(defaults.get(CONF_AGGREGATION, DEFAULT_AGGREGATION))
-    if agg_default not in AGGREGATION_OPTIONS:
-        agg_default = DEFAULT_AGGREGATION
-
+def _build_zone_schema(*, include_tier2: bool) -> vol.Schema:
+    """Build static Voluptuous schema for Tier 1 setup and Tier 2 options."""
     fields: dict[Any, Any] = {}
     if not include_tier2:
-        fields[
-            vol.Required(
-                CONF_ZONE_NAME, default=str(defaults.get(CONF_ZONE_NAME, ""))
-            )
-        ] = TextSelector()
+        fields[vol.Required(CONF_ZONE_NAME)] = TextSelector()
 
     fields.update(
         {
-            vol.Required(
-                CONF_LIGHTS, default=list(defaults.get(CONF_LIGHTS, []))
-            ): EntitySelector(
+            vol.Required(CONF_LIGHTS): EntitySelector(
                 EntitySelectorConfig(domain="light", multiple=True)
             ),
-            vol.Required(
-                CONF_SENSORS, default=list(defaults.get(CONF_SENSORS, []))
-            ): EntitySelector(
+            vol.Required(CONF_SENSORS): EntitySelector(
                 EntitySelectorConfig(
                     domain="sensor",
                     device_class="illuminance",
@@ -120,7 +104,7 @@ def _build_zone_schema(
                 )
             ),
             vol.Optional(
-                CONF_AGGREGATION, default=agg_default
+                CONF_AGGREGATION, default=DEFAULT_AGGREGATION
             ): SelectSelector(
                 SelectSelectorConfig(
                     options=AGGREGATION_OPTIONS,
@@ -128,8 +112,7 @@ def _build_zone_schema(
                 )
             ),
             vol.Optional(
-                CONF_MIN_KELVIN,
-                default=int(defaults.get(CONF_MIN_KELVIN, DEFAULT_MIN_KELVIN)),
+                CONF_MIN_KELVIN, default=DEFAULT_MIN_KELVIN
             ): NumberSelector(
                 NumberSelectorConfig(
                     min=1800,
@@ -140,8 +123,7 @@ def _build_zone_schema(
                 )
             ),
             vol.Optional(
-                CONF_MAX_KELVIN,
-                default=int(defaults.get(CONF_MAX_KELVIN, DEFAULT_MAX_KELVIN)),
+                CONF_MAX_KELVIN, default=DEFAULT_MAX_KELVIN
             ): NumberSelector(
                 NumberSelectorConfig(
                     min=1800,
@@ -152,10 +134,7 @@ def _build_zone_schema(
                 )
             ),
             vol.Optional(
-                CONF_MIN_BRIGHTNESS,
-                default=int(
-                    defaults.get(CONF_MIN_BRIGHTNESS, DEFAULT_MIN_BRIGHTNESS)
-                ),
+                CONF_MIN_BRIGHTNESS, default=DEFAULT_MIN_BRIGHTNESS
             ): NumberSelector(
                 NumberSelectorConfig(
                     min=1,
@@ -166,10 +145,7 @@ def _build_zone_schema(
                 )
             ),
             vol.Optional(
-                CONF_MAX_BRIGHTNESS,
-                default=int(
-                    defaults.get(CONF_MAX_BRIGHTNESS, DEFAULT_MAX_BRIGHTNESS)
-                ),
+                CONF_MAX_BRIGHTNESS, default=DEFAULT_MAX_BRIGHTNESS
             ): NumberSelector(
                 NumberSelectorConfig(
                     min=1,
@@ -183,26 +159,12 @@ def _build_zone_schema(
     )
 
     if include_tier2:
-        speed_default = str(
-            defaults.get(CONF_LEARNING_SPEED, DEFAULT_LEARNING_SPEED)
-        )
-        if speed_default not in LEARNING_SPEED_OPTIONS:
-            speed_default = DEFAULT_LEARNING_SPEED
-
         fields.update(
             {
                 vol.Optional(
-                    CONF_MANUAL_TRIGGERS,
-                    default=list(
-                        defaults.get(
-                            CONF_MANUAL_TRIGGERS, DEFAULT_MANUAL_TRIGGERS
-                        )
-                    ),
+                    CONF_MANUAL_TRIGGERS, default=list(DEFAULT_MANUAL_TRIGGERS)
                 ): EntitySelector(EntitySelectorConfig(multiple=True)),
-                vol.Optional(
-                    CONF_PHI_1,
-                    default=float(defaults.get(CONF_PHI_1, DEFAULT_PHI_1)),
-                ): NumberSelector(
+                vol.Optional(CONF_PHI_1, default=DEFAULT_PHI_1): NumberSelector(
                     NumberSelectorConfig(
                         min=0.00,
                         max=0.95,
@@ -210,10 +172,7 @@ def _build_zone_schema(
                         mode=NumberSelectorMode.BOX,
                     )
                 ),
-                vol.Optional(
-                    CONF_PHI_2,
-                    default=float(defaults.get(CONF_PHI_2, DEFAULT_PHI_2)),
-                ): NumberSelector(
+                vol.Optional(CONF_PHI_2, default=DEFAULT_PHI_2): NumberSelector(
                     NumberSelectorConfig(
                         min=0.01,
                         max=0.96,
@@ -221,10 +180,7 @@ def _build_zone_schema(
                         mode=NumberSelectorMode.BOX,
                     )
                 ),
-                vol.Optional(
-                    CONF_PHI_3,
-                    default=float(defaults.get(CONF_PHI_3, DEFAULT_PHI_3)),
-                ): NumberSelector(
+                vol.Optional(CONF_PHI_3, default=DEFAULT_PHI_3): NumberSelector(
                     NumberSelectorConfig(
                         min=0.02,
                         max=0.98,
@@ -232,10 +188,7 @@ def _build_zone_schema(
                         mode=NumberSelectorMode.BOX,
                     )
                 ),
-                vol.Optional(
-                    CONF_PHI_4,
-                    default=float(defaults.get(CONF_PHI_4, DEFAULT_PHI_4)),
-                ): NumberSelector(
+                vol.Optional(CONF_PHI_4, default=DEFAULT_PHI_4): NumberSelector(
                     NumberSelectorConfig(
                         min=0.05,
                         max=0.99,
@@ -244,10 +197,7 @@ def _build_zone_schema(
                     )
                 ),
                 vol.Optional(
-                    CONF_SPREAD_MINUTES,
-                    default=int(
-                        defaults.get(CONF_SPREAD_MINUTES, DEFAULT_SPREAD_MINUTES)
-                    ),
+                    CONF_SPREAD_MINUTES, default=DEFAULT_SPREAD_MINUTES
                 ): NumberSelector(
                     NumberSelectorConfig(
                         min=15,
@@ -258,7 +208,7 @@ def _build_zone_schema(
                     )
                 ),
                 vol.Optional(
-                    CONF_LEARNING_SPEED, default=speed_default
+                    CONF_LEARNING_SPEED, default=DEFAULT_LEARNING_SPEED
                 ): SelectSelector(
                     SelectSelectorConfig(
                         options=LEARNING_SPEED_OPTIONS,
@@ -266,8 +216,7 @@ def _build_zone_schema(
                     )
                 ),
                 vol.Optional(
-                    CONF_DAMPING_C,
-                    default=float(defaults.get(CONF_DAMPING_C, DEFAULT_DAMPING_C)),
+                    CONF_DAMPING_C, default=DEFAULT_DAMPING_C
                 ): NumberSelector(
                     NumberSelectorConfig(
                         min=0.10,
@@ -277,12 +226,7 @@ def _build_zone_schema(
                     )
                 ),
                 vol.Optional(
-                    CONF_SLEEP_BRIGHTNESS,
-                    default=int(
-                        defaults.get(
-                            CONF_SLEEP_BRIGHTNESS, DEFAULT_SLEEP_BRIGHTNESS
-                        )
-                    ),
+                    CONF_SLEEP_BRIGHTNESS, default=DEFAULT_SLEEP_BRIGHTNESS
                 ): NumberSelector(
                     NumberSelectorConfig(
                         min=1,
@@ -293,10 +237,7 @@ def _build_zone_schema(
                     )
                 ),
                 vol.Optional(
-                    CONF_SLEEP_KELVIN,
-                    default=int(
-                        defaults.get(CONF_SLEEP_KELVIN, DEFAULT_SLEEP_KELVIN)
-                    ),
+                    CONF_SLEEP_KELVIN, default=DEFAULT_SLEEP_KELVIN
                 ): NumberSelector(
                     NumberSelectorConfig(
                         min=1800,
@@ -308,11 +249,7 @@ def _build_zone_schema(
                 ),
                 vol.Optional(
                     CONF_OVERRIDE_TIMEOUT_MIN,
-                    default=int(
-                        defaults.get(
-                            CONF_OVERRIDE_TIMEOUT_MIN, DEFAULT_OVERRIDE_TIMEOUT_MIN
-                        )
-                    ),
+                    default=DEFAULT_OVERRIDE_TIMEOUT_MIN,
                 ): NumberSelector(
                     NumberSelectorConfig(
                         min=0,
@@ -372,10 +309,11 @@ class CircadianLearnerConfigFlow(ConfigFlow, domain=DOMAIN):
                 }
                 return self.async_create_entry(title=zone_name, data=cleaned_data)
 
+        schema = self.add_suggested_values_to_schema(
+            _build_zone_schema(include_tier2=False), user_input
+        )
         return self.async_show_form(
-            step_id="user",
-            data_schema=_build_zone_schema(user_input or {}, include_tier2=False),
-            errors=errors,
+            step_id="user", data_schema=schema, errors=errors
         )
 
     @staticmethod
@@ -387,8 +325,8 @@ class CircadianLearnerConfigFlow(ConfigFlow, domain=DOMAIN):
         return CircadianLearnerOptionsFlow()
 
 
-class CircadianLearnerOptionsFlow(OptionsFlowWithReload):
-    """Handle Tier 2 zone tuning options flow with automatic entry reload."""
+class CircadianLearnerOptionsFlow(OptionsFlow):
+    """Handle Tier 2 zone tuning options flow."""
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
@@ -459,9 +397,10 @@ class CircadianLearnerOptionsFlow(OptionsFlowWithReload):
                 }
                 return self.async_create_entry(title="", data=cleaned_options)
 
-        defaults = user_input if user_input is not None else current
+        suggested = user_input if user_input is not None else current
+        schema = self.add_suggested_values_to_schema(
+            _build_zone_schema(include_tier2=True), suggested
+        )
         return self.async_show_form(
-            step_id="init",
-            data_schema=_build_zone_schema(defaults, include_tier2=True),
-            errors=errors,
+            step_id="init", data_schema=schema, errors=errors
         )
