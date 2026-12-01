@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 import logging
 import math
@@ -12,9 +13,20 @@ import time
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
-from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
+from homeassistant.const import (
+    STATE_ON,
+    STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
+)
+from homeassistant.core import (
+    CALLBACK_TYPE,
+    Event,
+    EventStateChangedData,
+    HomeAssistant,
+    callback,
+)
 from homeassistant.helpers.event import async_call_later, async_track_state_change_event
+from homeassistant.helpers.sun import get_astral_event_date
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
@@ -36,6 +48,7 @@ from .const import (
     CONF_SLEEP_BRIGHTNESS,
     CONF_SLEEP_KELVIN,
     CONF_ZONE_NAME,
+    DARK_CONFIRM_SEC,
     DEFAULT_AGGREGATION,
     DEFAULT_MAX_BRIGHTNESS,
     DEFAULT_MAX_KELVIN,
@@ -49,6 +62,8 @@ from .const import (
     DEFAULT_SLEEP_KELVIN,
     DOMAIN,
     EPSILON,
+    MIN_UNLATCH_SETTLE_SEC,
+    SENSOR_POST_OFF_MARGIN_SEC,
     UNLATCH_COOLDOWN_SEC,
     UPDATE_INTERVAL_SEC,
 )
@@ -119,7 +134,11 @@ class CircadianZoneCoordinator(DataUpdateCoordinator[CircadianZoneState]):
         self._lighting_needed: bool = True
         self._pre_on_lux: float | None = None
         self._last_all_lights_off_ts: float | None = None
+        self._dark_since_ts: float | None = None
+        self._sensor_last_updated: dict[str, float] = {}
+        self._lux_history: deque[tuple[float, float]] = deque(maxlen=8)
         self._unlatch_timer: CALLBACK_TYPE | None = None
+        self._dark_confirm_timer: CALLBACK_TYPE | None = None
         self._unsub_sensors: CALLBACK_TYPE | None = None
 
         self.controller: CircadianZoneController | None = None
@@ -144,6 +163,12 @@ class CircadianZoneCoordinator(DataUpdateCoordinator[CircadianZoneState]):
         return self._pre_on_lux
 
     @property
+    def unlatch_threshold(self) -> float:
+        """Return current hysteresis unlatch threshold in lux."""
+        lux_th = self.learner.lux_threshold
+        return lux_th + max(0.5, 0.25 * lux_th)
+
+    @property
     def aggregated_lux(self) -> float | None:
         """Compute current aggregated illuminance across available zone sensors."""
         return self._compute_aggregated_lux()
@@ -160,12 +185,19 @@ class CircadianZoneCoordinator(DataUpdateCoordinator[CircadianZoneState]):
         return _remove
 
     @callback
+    def _async_push_state(self) -> None:
+        """Update cached state and notify listeners without resetting the 60s refresh timer."""
+        self.data = self._build_state()
+        self.async_update_listeners()
+
+    @callback
     def notify_lux_threshold_changed(self) -> None:
-        """Re-evaluate gatekeeper state and notify number/sensor entities."""
-        self.evaluate_lighting_needed()
+        """Re-evaluate gatekeeper state immediately after threshold edit/learning."""
+        self._cancel_dark_confirm_timer()
+        self.evaluate_lighting_needed(immediate=True)
         for listener in list(self._lux_listeners):
             listener()
-        self.async_set_updated_data(self._build_state())
+        self._async_push_state()
 
     def async_setup_listeners(self) -> None:
         """Start tracking illuminance sensor state changes and initialize gatekeeper."""
@@ -179,17 +211,25 @@ class CircadianZoneCoordinator(DataUpdateCoordinator[CircadianZoneState]):
 
     @callback
     def async_shutdown_listeners(self) -> None:
-        """Cancel sensor listeners and unlatch cooldown timers."""
+        """Cancel sensor listeners and gatekeeper timers."""
         if self._unsub_sensors is not None:
             self._unsub_sensors()
             self._unsub_sensors = None
         self._cancel_unlatch_timer()
+        self._cancel_dark_confirm_timer()
 
     def _cancel_unlatch_timer(self) -> None:
-        """Cancel active 60-second unlatch cooldown timer."""
+        """Cancel active post-off unlatch timer."""
         if self._unlatch_timer is not None:
             self._unlatch_timer()
             self._unlatch_timer = None
+
+    def _cancel_dark_confirm_timer(self) -> None:
+        """Cancel active dark-confirmation timer."""
+        if self._dark_confirm_timer is not None:
+            self._dark_confirm_timer()
+            self._dark_confirm_timer = None
+        self._dark_since_ts = None
 
     def _any_zone_light_on(self) -> bool:
         """Return True if any light in this zone currently has state 'on'."""
@@ -199,9 +239,26 @@ class CircadianZoneCoordinator(DataUpdateCoordinator[CircadianZoneState]):
                 return True
         return False
 
+    def _record_ambient_sample(self, now: float, lux: float | None) -> None:
+        """Store off-state ambient lux readings for clean pre-turn-on snapshots."""
+        if lux is not None and not self._any_zone_light_on():
+            self._lux_history.append((now, lux))
+
+    def get_ambient_lux_before(self, cutoff_ts: float) -> float | None:
+        """Return the latest off-state ambient lux recorded >=2s before cutoff_ts."""
+        for ts, lux in reversed(self._lux_history):
+            if ts <= cutoff_ts - 2.0:
+                return lux
+        if self._lux_history:
+            return self._lux_history[0][1]
+        return self._compute_aggregated_lux()
+
     def _initialize_gatekeeper_state(self) -> None:
         """Initialize lighting_needed state on integration startup."""
+        now = time.monotonic()
         lux = self._compute_aggregated_lux()
+        self._record_ambient_sample(now, lux)
+
         if self._any_zone_light_on():
             self._lighting_needed = True
             self._last_all_lights_off_ts = None
@@ -216,78 +273,191 @@ class CircadianZoneCoordinator(DataUpdateCoordinator[CircadianZoneState]):
             self._lighting_needed = False
 
     @callback
-    def _handle_sensor_state_change(self, event: Event) -> None:
-        """Re-evaluate gatekeeper whenever any zone illuminance sensor updates."""
-        self.evaluate_lighting_needed()
-        self.async_set_updated_data(self._build_state())
+    def _handle_sensor_state_change(
+        self, event: Event[EventStateChangedData]
+    ) -> None:
+        """Fast-path gatekeeper evaluation on ~4s illuminance sensor updates."""
+        now = time.monotonic()
+        entity_id = event.data.get("entity_id")
+        if entity_id:
+            self._sensor_last_updated[entity_id] = now
+
+        prev_needed = self._lighting_needed
+        prev_lux = self.data.aggregated_lux if self.data is not None else None
+
+        self.evaluate_lighting_needed(now=now)
+        new_lux = self._compute_aggregated_lux()
+
+        if self.data is None:
+            self._async_push_state()
+            return
+
+        if (
+            self._lighting_needed != prev_needed
+            or new_lux != prev_lux
+            or self.data.lux_threshold != self.learner.lux_threshold
+        ):
+            self.data = replace(
+                self.data,
+                aggregated_lux=new_lux,
+                lighting_needed=self._lighting_needed,
+                lux_threshold=self.learner.lux_threshold,
+            )
+            self.async_update_listeners()
 
     @callback
     def snapshot_pre_on_lux(self) -> None:
-        """Snapshot current L_agg before an automated turn-on."""
-        lux = self._compute_aggregated_lux()
+        """Snapshot clean pre-turn-on ambient lux before an automated turn-on."""
+        lux = self.get_ambient_lux_before(time.monotonic())
         if lux is not None:
             self._pre_on_lux = lux
 
     @callback
     def on_light_turned_on(self) -> None:
-        """Latch lighting_needed=True immediately when any zone light turns on."""
+        """Sample-and-hold current gatekeeper state while any zone light is on."""
         self._cancel_unlatch_timer()
+        self._cancel_dark_confirm_timer()
         self._last_all_lights_off_ts = None
-        self._lighting_needed = True
         if self.data is not None:
-            self.async_set_updated_data(self._build_state())
+            self._async_push_state()
 
     @callback
     def on_all_lights_off(self) -> None:
-        """Start 60-second unlatch cooldown when all zone lights are off."""
-        self._last_all_lights_off_ts = time.monotonic()
+        """Start freshness-aware unlatch cooldown only if lighting_needed is True."""
         self._cancel_unlatch_timer()
+        self._cancel_dark_confirm_timer()
+
+        if not self._lighting_needed:
+            self._last_all_lights_off_ts = None
+            self._pre_on_lux = None
+            self.evaluate_lighting_needed(immediate=True)
+            if self.data is not None:
+                self._async_push_state()
+            return
+
+        self._last_all_lights_off_ts = time.monotonic()
 
         @callback
-        def _cooldown_expired(_now: datetime) -> None:
+        def _settle_check(_now: datetime) -> None:
             self._unlatch_timer = None
             self.evaluate_lighting_needed()
+            if (
+                self._lighting_needed
+                and self._last_all_lights_off_ts is not None
+                and (time.monotonic() - self._last_all_lights_off_ts)
+                < UNLATCH_COOLDOWN_SEC
+            ):
+                remaining = max(
+                    1.0,
+                    UNLATCH_COOLDOWN_SEC
+                    - (time.monotonic() - self._last_all_lights_off_ts),
+                )
+                self._unlatch_timer = async_call_later(
+                    self.hass, remaining, _settle_check
+                )
             if self.data is not None:
-                self.async_set_updated_data(self._build_state())
+                self._async_push_state()
 
         self._unlatch_timer = async_call_later(
             self.hass,
-            UNLATCH_COOLDOWN_SEC,
-            _cooldown_expired,
+            MIN_UNLATCH_SETTLE_SEC,
+            _settle_check,
         )
         if self.data is not None:
-            self.async_set_updated_data(self._build_state())
+            self._async_push_state()
 
-    @callback
-    def evaluate_lighting_needed(self) -> bool:
-        """Run the gatekeeper state machine and return updated lighting_needed."""
-        if self._any_zone_light_on():
-            self._cancel_unlatch_timer()
-            self._last_all_lights_off_ts = None
-            self._lighting_needed = True
+    def _available_sensors(self) -> list[str]:
+        """Return configured sensors currently reporting valid numeric values."""
+        valid: list[str] = []
+        for sensor_id in self.sensors:
+            state = self.hass.states.get(sensor_id)
+            if state is None or state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+                continue
+            try:
+                val = float(state.state)
+            except (ValueError, TypeError):
+                continue
+            if not (math.isnan(val) or math.isinf(val) or val < 0.0):
+                valid.append(sensor_id)
+        return valid
+
+    def _is_unlatch_ready(self, now: float) -> bool:
+        """Return True once post-off sensor readings have settled."""
+        off_ts = self._last_all_lights_off_ts
+        if off_ts is None:
             return True
 
+        elapsed = now - off_ts
+        if elapsed >= UNLATCH_COOLDOWN_SEC:
+            return True
+        if elapsed < MIN_UNLATCH_SETTLE_SEC:
+            return False
+
+        available = self._available_sensors()
+        if not available:
+            return False
+
+        fresh_cutoff = off_ts + SENSOR_POST_OFF_MARGIN_SEC
+        return all(
+            self._sensor_last_updated.get(sid, 0.0) >= fresh_cutoff
+            for sid in available
+        )
+
+    @callback
+    def evaluate_lighting_needed(
+        self, *, immediate: bool = False, now: float | None = None
+    ) -> bool:
+        """Run the gatekeeper state machine and return updated lighting_needed."""
+        ts = now if now is not None else time.monotonic()
+
+        if self._any_zone_light_on():
+            self._cancel_unlatch_timer()
+            self._cancel_dark_confirm_timer()
+            self._last_all_lights_off_ts = None
+            return self._lighting_needed
+
         lux = self._compute_aggregated_lux()
+        self._record_ambient_sample(ts, lux)
         lux_th = self.learner.lux_threshold
 
         # Fail-safe: if all illuminance sensors are unavailable, allow lighting
         if lux is None:
+            self._cancel_dark_confirm_timer()
             self._lighting_needed = True
             return True
 
         if not self._lighting_needed:
             if lux < lux_th:
-                self._pre_on_lux = lux
-                self._lighting_needed = True
+                if immediate:
+                    self._cancel_dark_confirm_timer()
+                    self._pre_on_lux = lux
+                    self._lighting_needed = True
+                elif self._dark_since_ts is None:
+                    self._dark_since_ts = ts
+
+                    @callback
+                    def _confirm_dark(_dt: datetime) -> None:
+                        self._dark_confirm_timer = None
+                        self.evaluate_lighting_needed()
+                        if self.data is not None:
+                            self._async_push_state()
+
+                    self._dark_confirm_timer = async_call_later(
+                        self.hass, DARK_CONFIRM_SEC, _confirm_dark
+                    )
+                elif (ts - self._dark_since_ts) >= DARK_CONFIRM_SEC:
+                    self._cancel_dark_confirm_timer()
+                    self._pre_on_lux = lux
+                    self._lighting_needed = True
+            else:
+                self._cancel_dark_confirm_timer()
         else:
-            cooldown_elapsed = (
-                self._last_all_lights_off_ts is None
-                or (time.monotonic() - self._last_all_lights_off_ts)
-                >= UNLATCH_COOLDOWN_SEC
-            )
-            unlatch_threshold = lux_th + max(0.5, 0.25 * lux_th)
-            if cooldown_elapsed and lux > unlatch_threshold:
+            self._cancel_dark_confirm_timer()
+            if self._is_unlatch_ready(ts) and lux > self.unlatch_threshold:
                 self._lighting_needed = False
+                self._pre_on_lux = None
+                self._last_all_lights_off_ts = None
+                self._cancel_unlatch_timer()
 
         return self._lighting_needed
 
@@ -314,10 +484,7 @@ class CircadianZoneCoordinator(DataUpdateCoordinator[CircadianZoneState]):
         elif self.aggregation == AGGREGATION_MEDIAN:
             agg = statistics.median(values)
         elif self.aggregation == AGGREGATION_GEOMEAN:
-            if any(v <= 0.0 for v in values):
-                agg = 0.0
-            else:
-                agg = math.exp(sum(math.log(v) for v in values) / len(values))
+            agg = math.expm1(sum(math.log1p(v) for v in values) / len(values))
         else:
             agg = min(values)
 
@@ -326,35 +493,62 @@ class CircadianZoneCoordinator(DataUpdateCoordinator[CircadianZoneState]):
     def compute_solar_phase(self, now_utc: datetime | None = None) -> float:
         """Compute normalized seasonal solar phase phi(t) in [0, 1)."""
         now = now_utc or dt_util.utcnow()
-        sun_state = self.hass.states.get("sun.sun")
+        local_now = dt_util.as_local(now)
+        today = local_now.date()
 
+        t_dawn = get_astral_event_date(self.hass, "dawn", today)
+        t_dusk = get_astral_event_date(self.hass, "dusk", today)
+
+        if t_dawn is not None and t_dusk is not None and t_dawn < t_dusk:
+            if t_dawn <= now < t_dusk:
+                span = (t_dusk - t_dawn).total_seconds()
+                if span > 0:
+                    phi = 0.5 * ((now - t_dawn).total_seconds() / span)
+                    return min(0.5 - EPSILON, max(0.0, phi))
+            elif now >= t_dusk:
+                next_dawn = get_astral_event_date(
+                    self.hass, "dawn", today + timedelta(days=1)
+                )
+                if next_dawn is not None and next_dawn > t_dusk:
+                    span = (next_dawn - t_dusk).total_seconds()
+                    if span > 0:
+                        phi = 0.5 + 0.5 * ((now - t_dusk).total_seconds() / span)
+                        return min(1.0 - EPSILON, max(0.5, phi))
+            else:
+                prev_dusk = get_astral_event_date(
+                    self.hass, "dusk", today - timedelta(days=1)
+                )
+                if prev_dusk is not None and t_dawn > prev_dusk:
+                    span = (t_dawn - prev_dusk).total_seconds()
+                    if span > 0:
+                        phi = 0.5 + 0.5 * ((now - prev_dusk).total_seconds() / span)
+                        return min(1.0 - EPSILON, max(0.5, phi))
+
+        sun_state = self.hass.states.get("sun.sun")
         if sun_state is not None and sun_state.state not in (
             STATE_UNAVAILABLE,
             STATE_UNKNOWN,
         ):
-            raw_next_dawn = sun_state.attributes.get("next_dawn")
-            raw_next_dusk = sun_state.attributes.get("next_dusk")
-            next_dawn = self._parse_utc_dt(raw_next_dawn)
-            next_dusk = self._parse_utc_dt(raw_next_dusk)
+            next_dawn = self._parse_utc_dt(sun_state.attributes.get("next_dawn"))
+            next_dusk = self._parse_utc_dt(sun_state.attributes.get("next_dusk"))
 
             if next_dawn is not None and next_dusk is not None:
                 if next_dusk < next_dawn:
-                    t_dusk = next_dusk
-                    t_dawn = next_dawn - timedelta(days=1)
-                    span = (t_dusk - t_dawn).total_seconds()
+                    dusk_dt = next_dusk
+                    dawn_dt = next_dawn - timedelta(days=1)
+                    span = (dusk_dt - dawn_dt).total_seconds()
                     if span > 0:
-                        elapsed = max(0.0, (now - t_dawn).total_seconds())
+                        elapsed = max(0.0, (now - dawn_dt).total_seconds())
                         phi = 0.5 * (elapsed / span)
-                        return min(1.0 - EPSILON, max(0.0, phi))
+                        return min(0.5 - EPSILON, max(0.0, phi))
                 else:
-                    t_dusk = next_dusk - timedelta(days=1)
-                    span = (next_dawn - t_dusk).total_seconds()
+                    dusk_dt = next_dusk - timedelta(days=1)
+                    span = (next_dawn - dusk_dt).total_seconds()
                     if span > 0:
-                        elapsed = max(0.0, (now - t_dusk).total_seconds())
+                        elapsed = max(0.0, (now - dusk_dt).total_seconds())
                         phi = 0.5 + 0.5 * (elapsed / span)
-                        return min(1.0 - EPSILON, max(0.0, phi))
+                        return min(1.0 - EPSILON, max(0.5, phi))
 
-        local_now = dt_util.as_local(now)
         midnight = local_now.replace(hour=0, minute=0, second=0, microsecond=0)
         phi = (local_now - midnight).total_seconds() / 86400.0
         return min(1.0 - EPSILON, max(0.0, phi))

@@ -52,3 +52,4 @@ class CircadianLuxThresholdNumber(
         """Update and persist manual lux threshold adjustment immediately."""
         await self._runtime.learner.async_set_lux_threshold(value)
         self._runtime.coordinator.notify_lux_threshold_changed()
+        self.async_write_ha_state()

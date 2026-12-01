@@ -161,27 +161,32 @@ def _register_services(hass: HomeAssistant) -> None:
     if not hass.services.has_service(DOMAIN, SERVICE_RESET_LEARNING):
 
         async def _handle_reset_learning(call: ServiceCall) -> None:
-            runtimes = _resolve_target_runtimes(hass, call)
             reset_curves: bool = call.data[ATTR_RESET_CURVES]
             reset_lux: bool = call.data[ATTR_RESET_LUX_THRESHOLD]
+            if not reset_curves and not reset_lux:
+                return
 
-            for runtime in runtimes:
+            for runtime in _resolve_target_runtimes(hass, call):
                 await runtime.learner.async_reset(
                     reset_curves=reset_curves,
                     reset_lux_threshold=reset_lux,
                 )
-                runtime.coordinator.notify_lux_threshold_changed()
+                if reset_lux:
+                    runtime.coordinator.notify_lux_threshold_changed()
                 await runtime.coordinator.async_refresh()
                 if (
-                    runtime.coordinator.adaptive_lighting
+                    reset_curves
+                    and runtime.coordinator.adaptive_lighting
                     and runtime.coordinator.data is not None
                 ):
-                    await runtime.controller.async_apply_targets(
-                        runtime.controller.get_active_lights(),
-                        transition=INITIAL_TURN_ON_TRANSITION,
-                        respect_overrides=True,
-                        state_override=runtime.coordinator.data,
-                    )
+                    active_lights = runtime.controller.get_active_lights()
+                    if active_lights:
+                        await runtime.controller.async_apply_targets(
+                            active_lights,
+                            transition=INITIAL_TURN_ON_TRANSITION,
+                            respect_overrides=True,
+                            state_override=runtime.coordinator.data,
+                        )
 
         hass.services.async_register(
             DOMAIN,
@@ -196,6 +201,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     _register_services(hass)
     return True
 
+
 async def _async_update_options(
     hass: HomeAssistant, entry: CircadianConfigEntry
 ) -> None:
@@ -209,7 +215,7 @@ async def async_setup_entry(
     """Set up a Circadian Learner zone from a config entry."""
     cfg: dict[str, Any] = {**entry.data, **entry.options}
 
-    zone_name = str(cfg[CONF_ZONE_NAME]).strip()
+    zone_name = str(cfg.get(CONF_ZONE_NAME, entry.title)).strip()
     spread_minutes = float(cfg.get(CONF_SPREAD_MINUTES, DEFAULT_SPREAD_MINUTES))
     speed_key = str(cfg.get(CONF_LEARNING_SPEED, DEFAULT_LEARNING_SPEED))
     learning_rate = LEARNING_SPEED_MAP.get(
@@ -253,10 +259,11 @@ async def async_setup_entry(
     )
 
     coordinator.async_setup_listeners()
-    controller.async_setup()
-
     await coordinator.async_config_entry_first_refresh()
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+
+    # Start light/trigger listeners after switch entities restore saved states.
+    controller.async_setup()
 
     entry.async_on_unload(entry.add_update_listener(_async_update_options))
 

@@ -18,6 +18,7 @@ from homeassistant.components.light import (
     ATTR_SUPPORTED_COLOR_MODES,
     ATTR_TRANSITION,
     ColorMode,
+    brightness_supported,
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
@@ -35,10 +36,12 @@ from homeassistant.core import (
     CALLBACK_TYPE,
     Context,
     Event,
+    EventStateChangedData,
     HomeAssistant,
     State,
     callback,
 )
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.event import async_call_later, async_track_state_change_event
 from homeassistant.util import color as color_util
 
@@ -85,6 +88,10 @@ EXPLICIT_LIGHT_SERVICE_KEYS: set[str] = {
     "profile",
     "effect",
 }
+
+DRIFT_BRIGHTNESS_TOLERANCE_PCT = 2.0
+DRIFT_KELVIN_TOLERANCE = 25.0
+DRIFT_RGB_TOLERANCE = 4
 
 
 @dataclass(slots=True)
@@ -136,7 +143,8 @@ class CircadianZoneController:
         self._app_context_ids: dict[str, float] = {}
         self._settling_until: dict[str, float] = {}
         self._human_trigger_contexts: dict[str, float] = {}
-        self._explicit_scene_contexts: dict[str, float] = {}
+        self._automated_service_contexts: dict[str, float] = {}
+        self._explicit_scene_contexts: dict[tuple[str, str | None], float] = {}
         self._last_auto_on: dict[str, float | None] = {
             lid: None for lid in self.lights
         }
@@ -163,12 +171,44 @@ class CircadianZoneController:
     def async_setup(self) -> None:
         """Initialize startup override flags and subscribe to state/service events."""
         now = time.monotonic()
+        zone_state = self.coordinator.data
+
         for light_id in self.lights:
-            if self._is_light_on(light_id):
+            state = self.hass.states.get(light_id)
+            if state is None or state.state != STATE_ON:
+                continue
+
+            if zone_state is None:
                 self.brightness_override[light_id] = True
                 self.kelvin_override[light_id] = True
                 self._brightness_override_since[light_id] = now
                 self._kelvin_override_since[light_id] = now
+                continue
+
+            cur_b = self._get_brightness_pct(state)
+            if (
+                cur_b is not None
+                and abs(cur_b - float(zone_state.target_brightness))
+                > BRIGHTNESS_DEADBAND_PCT
+            ):
+                self.brightness_override[light_id] = True
+                self._brightness_override_since[light_id] = now
+
+            color_mode = state.attributes.get(ATTR_COLOR_MODE)
+            if color_mode == ColorMode.COLOR_TEMP:
+                cur_k = self._get_kelvin(state)
+                expected_k = float(
+                    self._clamp_kelvin_for_bulb(state, zone_state.target_kelvin)
+                )
+                if cur_k is not None and abs(cur_k - expected_k) > KELVIN_DEADBAND:
+                    self.kelvin_override[light_id] = True
+                    self._kelvin_override_since[light_id] = now
+            elif color_mode in RGB_CAPABLE_MODES:
+                if self._supports_color_temp(state) or self._is_rgb_accent(
+                    state, zone_state.target_kelvin
+                ):
+                    self.kelvin_override[light_id] = True
+                    self._kelvin_override_since[light_id] = now
 
         if self.lights:
             self._unsubs.append(
@@ -190,9 +230,17 @@ class CircadianZoneController:
 
         self._unsubs.append(
             self.hass.bus.async_listen(
-                EVENT_CALL_SERVICE, self._handle_call_service_event
+                EVENT_CALL_SERVICE,
+                self._handle_call_service_event,
+                event_filter=self._filter_light_or_scene_service,
             )
         )
+
+    @staticmethod
+    @callback
+    def _filter_light_or_scene_service(event_data: dict[str, Any]) -> bool:
+        """Filter bus events to light/scene domain service calls."""
+        return event_data.get(ATTR_DOMAIN) in ("light", "scene")
 
     @callback
     def async_shutdown(self) -> None:
@@ -239,13 +287,15 @@ class CircadianZoneController:
             self._kelvin_override_since[light_id] = None
 
     @staticmethod
-    def _prune_expiring_dict(store: dict[str, float], now: float) -> None:
+    def _prune_expiring_dict(store: dict[Any, float], now: float) -> None:
         """Remove expired context ID entries."""
-        for cid in [cid for cid, expiry in store.items() if expiry <= now]:
-            del store[cid]
+        for key in [k for k, expiry in store.items() if expiry <= now]:
+            del store[key]
 
     @callback
-    def _handle_manual_trigger_state_change(self, event: Event) -> None:
+    def _handle_manual_trigger_state_change(
+        self, event: Event[EventStateChangedData]
+    ) -> None:
         """Record context ID with a 2.0s TTL when a manual remote/button fires."""
         if event.context is None or not event.context.id:
             return
@@ -255,13 +305,28 @@ class CircadianZoneController:
 
     @callback
     def _handle_call_service_event(self, event: Event) -> None:
-        """Track non-app service calls carrying explicit scene/brightness/color data."""
-        if event.context is None or not event.context.id:
+        """Track non-app service calls for automation vs. explicit scene detection."""
+        ctx = event.context
+        if ctx is None or not ctx.id:
             return
+
         now = time.monotonic()
         self._prune_expiring_dict(self._app_context_ids, now)
-        if event.context.id in self._app_context_ids:
+        if ctx.id in self._app_context_ids or (
+            ctx.parent_id and ctx.parent_id in self._app_context_ids
+        ):
             return
+
+        # Propagate manual trigger context across automation -> script -> light hops
+        self._prune_expiring_dict(self._human_trigger_contexts, now)
+        if ctx.parent_id and ctx.parent_id in self._human_trigger_contexts:
+            self._human_trigger_contexts[ctx.id] = (
+                now + MANUAL_TRIGGER_TTL_SEC
+            )
+
+        if ctx.user_id is None and ctx.id not in self._human_trigger_contexts:
+            self._prune_expiring_dict(self._automated_service_contexts, now)
+            self._automated_service_contexts[ctx.id] = now + 5.0
 
         data = event.data or {}
         domain = data.get(ATTR_DOMAIN)
@@ -275,26 +340,55 @@ class CircadianZoneController:
         )
         if is_explicit:
             self._prune_expiring_dict(self._explicit_scene_contexts, now)
-            self._explicit_scene_contexts[event.context.id] = now + 5.0
+            raw_targets = service_data.get(ATTR_ENTITY_ID)
+            if domain == "light" and raw_targets:
+                for target_id in cv.ensure_list(raw_targets):
+                    self._explicit_scene_contexts[(ctx.id, str(target_id))] = (
+                        now + 5.0
+                    )
+            else:
+                self._explicit_scene_contexts[(ctx.id, None)] = now + 5.0
 
-    def is_human_action(self, event: Event) -> bool:
-        """Return True if event originated from direct UI or a manual_triggers entity."""
+    def is_human_action(self, event: Event[EventStateChangedData]) -> bool:
+        """Return True if event came from a HA user, manual trigger, or physical switch."""
         ctx = event.context
-        if ctx is None or ctx.parent_id is None:
+        if ctx is None:
+            return False
+        if ctx.user_id is not None:
             return True
+
         now = time.monotonic()
         self._prune_expiring_dict(self._human_trigger_contexts, now)
-        return ctx.parent_id in self._human_trigger_contexts
+        if ctx.id in self._human_trigger_contexts or (
+            ctx.parent_id is not None
+            and ctx.parent_id in self._human_trigger_contexts
+        ):
+            return True
 
-    def _is_explicit_scene_action(self, event: Event) -> bool:
-        """Return True if event came from an automation with explicit brightness/color."""
+        # Device-initiated state change (e.g., physical wall switch / bound remote)
+        # has no user_id, no parent_id, and no preceding HA service call.
+        self._prune_expiring_dict(self._automated_service_contexts, now)
+        return (
+            ctx.parent_id is None
+            and ctx.id not in self._automated_service_contexts
+        )
+
+    def _is_explicit_scene_action(
+        self, event: Event[EventStateChangedData], entity_id: str
+    ) -> bool:
+        """Return True if event came from a call with explicit scene/brightness/color."""
         ctx = event.context
         if ctx is None:
             return False
         now = time.monotonic()
         self._prune_expiring_dict(self._explicit_scene_contexts, now)
-        return ctx.id in self._explicit_scene_contexts or (
-            bool(ctx.parent_id) and ctx.parent_id in self._explicit_scene_contexts
+        context_ids = [ctx.id]
+        if ctx.parent_id:
+            context_ids.append(ctx.parent_id)
+        return any(
+            (cid, entity_id) in self._explicit_scene_contexts
+            or (cid, None) in self._explicit_scene_contexts
+            for cid in context_ids
         )
 
     def _is_light_on(self, entity_id: str) -> bool:
@@ -332,6 +426,19 @@ class CircadianZoneController:
         modes = state.attributes.get(ATTR_SUPPORTED_COLOR_MODES) or ()
         return any(mode in RGB_CAPABLE_MODES for mode in modes)
 
+    def _is_rgb_accent(self, state: State, target_kelvin: float) -> bool:
+        """Return True if an RGB-only bulb's color diverges from circadian white."""
+        cur_rgb = state.attributes.get(ATTR_RGB_COLOR)
+        if not isinstance(cur_rgb, (list, tuple)) or len(cur_rgb) != 3:
+            return False
+        clamped_k = self._clamp_kelvin_for_bulb(state, target_kelvin)
+        r, g, b = color_util.color_temperature_to_rgb(clamped_k)
+        target_rgb = (int(r), int(g), int(b))
+        return any(
+            abs(int(cur_rgb[i]) - target_rgb[i]) > (DRIFT_RGB_TOLERANCE * 3)
+            for i in range(3)
+        )
+
     @staticmethod
     def _get_brightness_pct(state: State) -> float | None:
         """Extract current brightness percentage (0..100) from light state."""
@@ -360,6 +467,7 @@ class CircadianZoneController:
         transition: float,
         *,
         respect_overrides: bool = True,
+        skip_unchanged: bool = False,
         state_override: CircadianZoneState | None = None,
     ) -> None:
         """Batch and dispatch circadian targets to active lights with Context tracking."""
@@ -383,7 +491,10 @@ class CircadianZoneController:
             if state is None or state.state != STATE_ON:
                 continue
 
-            send_b = not (
+            supported_modes = state.attributes.get(ATTR_SUPPORTED_COLOR_MODES)
+            can_bright = brightness_supported(supported_modes)
+
+            send_b = can_bright and not (
                 respect_overrides and self.brightness_override.get(light_id, False)
             )
             send_k = not (
@@ -393,6 +504,14 @@ class CircadianZoneController:
                 continue
 
             b_val: int | None = zone_state.target_brightness if send_b else None
+            if skip_unchanged and b_val is not None:
+                cur_b = self._get_brightness_pct(state)
+                if (
+                    cur_b is not None
+                    and abs(cur_b - float(b_val)) <= DRIFT_BRIGHTNESS_TOLERANCE_PCT
+                ):
+                    b_val = None
+
             mode_tag: str | None = None
             color_val: int | tuple[int, int, int] | None = None
 
@@ -401,17 +520,49 @@ class CircadianZoneController:
                     state, zone_state.target_kelvin
                 )
                 if self._supports_color_temp(state):
-                    mode_tag = "kelvin"
-                    color_val = clamped_k
+                    needs_k = True
+                    if (
+                        skip_unchanged
+                        and state.attributes.get(ATTR_COLOR_MODE)
+                        == ColorMode.COLOR_TEMP
+                    ):
+                        cur_k = self._get_kelvin(state)
+                        if (
+                            cur_k is not None
+                            and abs(cur_k - float(clamped_k))
+                            <= DRIFT_KELVIN_TOLERANCE
+                        ):
+                            needs_k = False
+                    if needs_k:
+                        mode_tag = "kelvin"
+                        color_val = clamped_k
                 elif self._supports_rgb_family(state):
                     r, g, b = color_util.color_temperature_to_rgb(clamped_k)
-                    mode_tag = "rgb"
-                    color_val = (int(r), int(g), int(b))
+                    target_rgb = (int(r), int(g), int(b))
+                    needs_rgb = True
+                    if skip_unchanged:
+                        cur_rgb = state.attributes.get(ATTR_RGB_COLOR)
+                        if (
+                            isinstance(cur_rgb, (list, tuple))
+                            and len(cur_rgb) == 3
+                            and all(
+                                abs(int(cur_rgb[i]) - target_rgb[i])
+                                <= DRIFT_RGB_TOLERANCE
+                                for i in range(3)
+                            )
+                        ):
+                            needs_rgb = False
+                    if needs_rgb:
+                        mode_tag = "rgb"
+                        color_val = target_rgb
 
             if b_val is None and color_val is None:
                 continue
 
             batches.setdefault((b_val, mode_tag, color_val), []).append(light_id)
+
+        if not batches:
+            return
 
         now = time.monotonic()
         self._prune_expiring_dict(self._app_context_ids, now)
@@ -426,7 +577,6 @@ class CircadianZoneController:
                 self._settling_until[lid] = settling_deadline
 
             service_data: dict[str, Any] = {
-                ATTR_ENTITY_ID: target_ids,
                 ATTR_TRANSITION: transition,
             }
             if b_val is not None:
@@ -440,6 +590,7 @@ class CircadianZoneController:
                 "light",
                 "turn_on",
                 service_data,
+                target={ATTR_ENTITY_ID: target_ids},
                 blocking=False,
                 context=ctx,
             )
@@ -485,11 +636,14 @@ class CircadianZoneController:
             self.get_active_lights(),
             transition=PERIODIC_DRIFT_TRANSITION,
             respect_overrides=True,
+            skip_unchanged=True,
             state_override=zone_state,
         )
 
     @callback
-    def _handle_light_state_change(self, event: Event) -> None:
+    def _handle_light_state_change(
+        self, event: Event[EventStateChangedData]
+    ) -> None:
         """Process light state transitions per the 4-stage transition matrix."""
         entity_id: str | None = event.data.get("entity_id")
         if entity_id is None or entity_id not in self.lights:
@@ -499,21 +653,26 @@ class CircadianZoneController:
         new_state: State | None = event.data.get("new_state")
         now = time.monotonic()
 
-        # 1. Self-Triggered / Settling check
+        # 1. Ignore our own service calls
         self._prune_expiring_dict(self._app_context_ids, now)
-        if event.context is not None and event.context.id in self._app_context_ids:
-            return
-        if now < self._settling_until.get(entity_id, 0.0):
+        if event.context is not None and (
+            event.context.id in self._app_context_ids
+            or (
+                event.context.parent_id is not None
+                and event.context.parent_id in self._app_context_ids
+            )
+        ):
             return
 
         human = self.is_human_action(event)
 
-        # 2. Transition any -> off
+        # 2. Transition any -> off (never blocked by settling buffer)
         if new_state is None or new_state.state == STATE_OFF:
             self.brightness_override[entity_id] = False
             self.kelvin_override[entity_id] = False
             self._brightness_override_since[entity_id] = None
             self._kelvin_override_since[entity_id] = None
+            self._settling_until.pop(entity_id, None)
             self._cancel_bulb_timers(entity_id)
 
             auto_on_ts = self._last_auto_on.get(entity_id)
@@ -526,8 +685,9 @@ class CircadianZoneController:
                 and (now - auto_on_ts) <= AUTO_OFF_LEARNING_WINDOW_SEC
                 and self.coordinator.pre_on_lux is not None
             ):
-                self.hass.async_create_task(
-                    self._async_commit_too_bright(self.coordinator.pre_on_lux)
+                self.entry.async_create_task(
+                    self.hass,
+                    self._async_commit_too_bright(self.coordinator.pre_on_lux),
                 )
 
             if not self.get_active_lights():
@@ -537,7 +697,7 @@ class CircadianZoneController:
         if new_state.state != STATE_ON:
             return
 
-        # 3. Transition off / unavailable / unknown -> on
+        # 3. Transition off / unavailable / unknown -> on (never blocked by settling buffer)
         if old_state is None or old_state.state in (
             STATE_OFF,
             STATE_UNAVAILABLE,
@@ -552,14 +712,12 @@ class CircadianZoneController:
             self.kelvin_override[entity_id] = False
             self._brightness_override_since[entity_id] = None
             self._kelvin_override_since[entity_id] = None
+            self._settling_until.pop(entity_id, None)
             self._cancel_bulb_timers(entity_id)
 
-            explicit_scene = (not human) and (
-                self._is_explicit_scene_action(event)
-                or (
-                    self._supports_color_temp(new_state)
-                    and new_state.attributes.get(ATTR_COLOR_MODE) in RGB_CAPABLE_MODES
-                )
+            explicit_scene = self._is_explicit_scene_action(event, entity_id) or (
+                self._supports_color_temp(new_state)
+                and new_state.attributes.get(ATTR_COLOR_MODE) in RGB_CAPABLE_MODES
             )
 
             if explicit_scene:
@@ -570,29 +728,36 @@ class CircadianZoneController:
                 self.coordinator.on_light_turned_on()
                 return
 
-            if not human:
+            if not human and was_lighting_needed:
                 self._last_auto_on[entity_id] = now
                 if not other_lights_were_on:
                     self.coordinator.snapshot_pre_on_lux()
             else:
                 self._last_auto_on[entity_id] = None
-                if not was_lighting_needed and not self.coordinator.sleep_mode:
-                    self._schedule_upward_lux_dwell(entity_id)
+                if human and not was_lighting_needed and not self.coordinator.sleep_mode:
+                    self._schedule_upward_lux_dwell(entity_id, now)
 
             self.coordinator.on_light_turned_on()
 
             if self.coordinator.adaptive_lighting:
-                self.hass.async_create_task(
+                self.entry.async_create_task(
+                    self.hass,
                     self.async_apply_targets(
                         [entity_id],
                         transition=INITIAL_TURN_ON_TRANSITION,
                         respect_overrides=False,
-                    )
+                    ),
                 )
             return
 
         # 4. Transition on -> on (Attribute Change)
         if not self.coordinator.adaptive_lighting or not human:
+            return
+
+        # Explicit user action clears active transition settling; device echoes wait
+        if event.context is not None and event.context.user_id is not None:
+            self._settling_until.pop(entity_id, None)
+        elif now < self._settling_until.get(entity_id, 0.0):
             return
 
         zone_state = self.coordinator.data
@@ -602,7 +767,10 @@ class CircadianZoneController:
         color_mode = new_state.attributes.get(ATTR_COLOR_MODE)
 
         # RGB Accent Detection: suppress Kelvin learning & lock Kelvin override
-        if self._supports_color_temp(new_state) and color_mode in RGB_CAPABLE_MODES:
+        if color_mode in RGB_CAPABLE_MODES and (
+            self._supports_color_temp(new_state)
+            or self._is_rgb_accent(new_state, zone_state.target_kelvin)
+        ):
             self.kelvin_override[entity_id] = True
             self._kelvin_override_since[entity_id] = now
             key = (entity_id, "kelvin")
@@ -612,8 +780,13 @@ class CircadianZoneController:
                 self._dwell_timers.pop(key)()
 
         # Independent Brightness Axis Override
+        old_raw_b = old_state.attributes.get(ATTR_BRIGHTNESS)
+        new_raw_b = new_state.attributes.get(ATTR_BRIGHTNESS)
         new_brightness_pct = self._get_brightness_pct(new_state)
-        if new_brightness_pct is not None and (
+        brightness_changed = (
+            new_brightness_pct is not None and new_raw_b != old_raw_b
+        )
+        if brightness_changed and (
             abs(new_brightness_pct - float(zone_state.target_brightness))
             > BRIGHTNESS_DEADBAND_PCT
         ):
@@ -629,8 +802,12 @@ class CircadianZoneController:
 
         # Independent Kelvin Axis Override (only when operating in COLOR_TEMP mode)
         if color_mode == ColorMode.COLOR_TEMP:
+            old_kelvin = self._get_kelvin(old_state)
             new_kelvin = self._get_kelvin(new_state)
-            if new_kelvin is not None:
+            kelvin_changed = new_kelvin is not None and (
+                old_kelvin is None or abs(new_kelvin - old_kelvin) > 1.0
+            )
+            if kelvin_changed:
                 expected_k = float(
                     self._clamp_kelvin_for_bulb(new_state, zone_state.target_kelvin)
                 )
@@ -723,13 +900,14 @@ class CircadianZoneController:
             if axis == "kelvin" and not self.kelvin_override.get(entity_id, False):
                 return
 
-            self.hass.async_create_task(
+            self.entry.async_create_task(
+                self.hass,
                 self._async_commit_curve_point(
                     axis=axis,
                     phi_0=phi_0,
                     base_value=base_value,
                     user_value=user_value,
-                )
+                ),
             )
 
         self._dwell_timers[key] = async_call_later(
@@ -764,9 +942,11 @@ class CircadianZoneController:
         await self.coordinator.async_request_refresh()
 
     @callback
-    def _schedule_upward_lux_dwell(self, entity_id: str) -> None:
-        """Snapshot current ambient lux and schedule 120s dwell for upward lux update."""
-        lux_at_turn_on = self.coordinator.aggregated_lux
+    def _schedule_upward_lux_dwell(
+        self, entity_id: str, turn_on_ts: float
+    ) -> None:
+        """Snapshot pre-turn-on ambient lux and schedule 120s dwell for upward update."""
+        lux_at_turn_on = self.coordinator.get_ambient_lux_before(turn_on_ts)
         if lux_at_turn_on is None or lux_at_turn_on > self.learner.plausibility_gate:
             return
 
@@ -777,8 +957,9 @@ class CircadianZoneController:
         def _lux_dwell_complete(_now: datetime) -> None:
             self._upward_lux_dwell_timers.pop(entity_id, None)
             if self._is_light_on(entity_id) and not self.coordinator.sleep_mode:
-                self.hass.async_create_task(
-                    self._async_commit_too_dark(lux_at_turn_on)
+                self.entry.async_create_task(
+                    self.hass,
+                    self._async_commit_too_dark(lux_at_turn_on),
                 )
 
         self._upward_lux_dwell_timers[entity_id] = async_call_later(

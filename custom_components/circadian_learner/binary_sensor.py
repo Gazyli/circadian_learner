@@ -46,12 +46,18 @@ class CircadianLightingNeededBinarySensor(
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """Expose live aggregated lux, thresholds, and latch diagnostics."""
-        lux_th = round(self._runtime.learner.lux_threshold, 1)
+        raw_lux_th = self._runtime.learner.lux_threshold
+        agg_lux = self.coordinator.aggregated_lux
+        pre_on_lux = self.coordinator.pre_on_lux
         return {
-            "aggregated_lux": self.coordinator.aggregated_lux,
-            "lux_threshold": lux_th,
-            "unlatch_threshold": round(lux_th + max(0.5, 0.25 * lux_th), 2),
-            "pre_on_lux": self.coordinator.pre_on_lux,
+            "aggregated_lux": round(agg_lux, 1) if agg_lux is not None else None,
+            "lux_threshold": round(raw_lux_th, 1),
+            "unlatch_threshold": round(
+                raw_lux_th + max(0.5, 0.25 * raw_lux_th), 2
+            ),
+            "pre_on_lux": (
+                round(pre_on_lux, 1) if pre_on_lux is not None else None
+            ),
             "any_light_on": bool(self._runtime.controller.get_active_lights()),
             "aggregation_mode": self.coordinator.aggregation,
         }

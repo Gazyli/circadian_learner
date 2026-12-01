@@ -7,7 +7,7 @@ import logging
 import math
 from typing import Any
 
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.storage import Store
 
 from .const import (
@@ -108,6 +108,18 @@ class CircadianLearnerModel:
         """Return number of stored Kelvin override points."""
         return len(self.kelvin_overrides)
 
+    @callback
+    def _serialize_state(self) -> dict[str, Any]:
+        """Return JSON-serializable snapshot of current learner state."""
+        return {
+            "profile": self.profile,
+            "lux_threshold": round(self.lux_threshold, 1),
+            "brightness_overrides": [
+                pt.to_dict() for pt in self.brightness_overrides
+            ],
+            "kelvin_overrides": [pt.to_dict() for pt in self.kelvin_overrides],
+        }
+
     async def async_load(self) -> None:
         """Load persisted curves and lux threshold from .storage."""
         stored = await self._store.async_load()
@@ -133,16 +145,11 @@ class CircadianLearnerModel:
 
     async def async_save(self) -> None:
         """Persist current learner state immediately to .storage."""
-        await self._store.async_save(
-            {
-                "profile": self.profile,
-                "lux_threshold": round(self.lux_threshold, 1),
-                "brightness_overrides": [
-                    pt.to_dict() for pt in self.brightness_overrides
-                ],
-                "kelvin_overrides": [pt.to_dict() for pt in self.kelvin_overrides],
-            }
-        )
+        await self._store.async_save(self._serialize_state())
+
+    async def async_flush(self) -> None:
+        """Flush any pending delayed save before entry unload."""
+        await self.async_save()
 
     def _predict_delta(self, phi: float, points: list[OverridePoint]) -> float:
         """Compute confidence-damped Nadaraya-Watson circular regression estimate."""
@@ -177,17 +184,21 @@ class CircadianLearnerModel:
         points: list[OverridePoint],
         phi_new: float,
         delta_new: float,
+        num_bulbs: int,
     ) -> list[OverridePoint]:
         """Apply local neighborhood decay, dropout pruning, append, and 500-point cap."""
         sigma = self.sigma
         gamma = self.learning_rate
         phi_norm = phi_new % 1.0
+        scale = float(max(1, num_bulbs))
+        init_weight = 1.0 / scale
+        min_weight = min(DROPOUT_WEIGHT_MIN, 0.5 * init_weight)
 
         surviving: list[OverridePoint] = []
         for pt in points:
             k_val = gaussian_kernel(circular_distance(phi_norm, pt.phi), sigma)
-            new_weight = pt.weight * (1.0 - gamma * k_val)
-            if new_weight >= DROPOUT_WEIGHT_MIN:
+            new_weight = pt.weight * (1.0 - (gamma * k_val) / scale)
+            if new_weight >= min_weight:
                 surviving.append(
                     OverridePoint(phi=pt.phi, delta=pt.delta, weight=new_weight)
                 )
@@ -196,7 +207,7 @@ class CircadianLearnerModel:
             OverridePoint(
                 phi=round(phi_norm, 5),
                 delta=round(delta_new, 2),
-                weight=1.0,
+                weight=init_weight,
             )
         )
 
@@ -215,9 +226,9 @@ class CircadianLearnerModel:
         num_bulbs: int,
     ) -> None:
         """Commit a settled, dwell-verified brightness override observation."""
-        delta_new = (user_brightness - base_brightness) / max(1, num_bulbs)
+        delta_new = user_brightness - base_brightness
         self.brightness_overrides = self._commit_point(
-            self.brightness_overrides, phi_0, delta_new
+            self.brightness_overrides, phi_0, delta_new, num_bulbs
         )
         _LOGGER.debug(
             "[%s] Recorded brightness override: phi=%.5f, delta=%.2f (count=%d)",
@@ -236,9 +247,9 @@ class CircadianLearnerModel:
         num_bulbs: int,
     ) -> None:
         """Commit a settled, dwell-verified Kelvin override observation."""
-        delta_new = (user_kelvin - base_kelvin) / max(1, num_bulbs)
+        delta_new = user_kelvin - base_kelvin
         self.kelvin_overrides = self._commit_point(
-            self.kelvin_overrides, phi_0, delta_new
+            self.kelvin_overrides, phi_0, delta_new, num_bulbs
         )
         _LOGGER.debug(
             "[%s] Recorded Kelvin override: phi=%.5f, delta=%.2f (count=%d)",
@@ -267,7 +278,7 @@ class CircadianLearnerModel:
         self.lux_threshold = round(
             min(MAX_LUX_THRESHOLD, max(MIN_LUX_THRESHOLD, float(value))), 1
         )
-        await self.async_save()
+        self._store.async_delay_save(self._serialize_state, 2.0)
         return self.lux_threshold
 
     async def async_record_too_dark(self, lux_agg: float) -> bool:
@@ -282,6 +293,9 @@ class CircadianLearnerModel:
             return False
 
         target = min(MAX_LUX_THRESHOLD, lux_agg + self._lux_margin(lux_agg))
+        if target <= self.lux_threshold:
+            return False
+
         updated = self.lux_threshold + self.learning_rate * (
             target - self.lux_threshold
         )
@@ -296,6 +310,16 @@ class CircadianLearnerModel:
         target = max(
             MIN_LUX_THRESHOLD, pre_on_lux - self._lux_margin(pre_on_lux)
         )
+        if target >= self.lux_threshold:
+            _LOGGER.debug(
+                "[%s] Ignoring downward lux update: pre_on_lux=%.1f -> target=%.1f >= L_th=%.1f",
+                self.entry_id,
+                pre_on_lux,
+                target,
+                self.lux_threshold,
+            )
+            return False
+
         updated = self.lux_threshold + self.learning_rate * (
             target - self.lux_threshold
         )

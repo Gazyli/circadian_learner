@@ -15,8 +15,7 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up the Resync Zone button entity."""
-    runtime: CircadianZoneRuntime = entry.runtime_data
-    async_add_entities([CircadianResyncZoneButton(runtime)])
+    async_add_entities([CircadianResyncZoneButton(entry.runtime_data)])
 
 
 class CircadianResyncZoneButton(ButtonEntity):
@@ -24,7 +23,6 @@ class CircadianResyncZoneButton(ButtonEntity):
 
     _attr_has_entity_name = True
     _attr_translation_key = "resync_zone"
-    _attr_name = "Resync zone"
     _attr_icon = "mdi:sync"
 
     def __init__(self, runtime: CircadianZoneRuntime) -> None:

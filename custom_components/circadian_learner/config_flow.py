@@ -65,6 +65,11 @@ from .const import (
 )
 
 
+def _as_int(value: Any, default: int) -> int:
+    """Safely round a numeric selector value to an integer."""
+    return round(float(value)) if value is not None else default
+
+
 def _validate_tier1_fields(
     user_input: dict[str, Any], errors: dict[str, str]
 ) -> None:
@@ -74,13 +79,13 @@ def _validate_tier1_fields(
     if not user_input.get(CONF_SENSORS):
         errors[CONF_SENSORS] = "no_sensors"
 
-    min_k = int(user_input.get(CONF_MIN_KELVIN, DEFAULT_MIN_KELVIN))
-    max_k = int(user_input.get(CONF_MAX_KELVIN, DEFAULT_MAX_KELVIN))
+    min_k = _as_int(user_input.get(CONF_MIN_KELVIN), DEFAULT_MIN_KELVIN)
+    max_k = _as_int(user_input.get(CONF_MAX_KELVIN), DEFAULT_MAX_KELVIN)
     if max_k < min_k:
         errors[CONF_MAX_KELVIN] = "invalid_kelvin_range"
 
-    min_b = int(user_input.get(CONF_MIN_BRIGHTNESS, DEFAULT_MIN_BRIGHTNESS))
-    max_b = int(user_input.get(CONF_MAX_BRIGHTNESS, DEFAULT_MAX_BRIGHTNESS))
+    min_b = _as_int(user_input.get(CONF_MIN_BRIGHTNESS), DEFAULT_MIN_BRIGHTNESS)
+    max_b = _as_int(user_input.get(CONF_MAX_BRIGHTNESS), DEFAULT_MAX_BRIGHTNESS)
     if max_b < min_b:
         errors[CONF_MAX_BRIGHTNESS] = "invalid_brightness_range"
 
@@ -289,22 +294,24 @@ class CircadianLearnerConfigFlow(ConfigFlow, domain=DOMAIN):
 
                 cleaned_data: dict[str, Any] = {
                     CONF_ZONE_NAME: zone_name,
-                    CONF_LIGHTS: list(user_input[CONF_LIGHTS]),
-                    CONF_SENSORS: list(user_input[CONF_SENSORS]),
+                    CONF_LIGHTS: list(dict.fromkeys(user_input[CONF_LIGHTS])),
+                    CONF_SENSORS: list(dict.fromkeys(user_input[CONF_SENSORS])),
                     CONF_AGGREGATION: str(
                         user_input.get(CONF_AGGREGATION, DEFAULT_AGGREGATION)
                     ),
-                    CONF_MIN_KELVIN: int(
-                        user_input.get(CONF_MIN_KELVIN, DEFAULT_MIN_KELVIN)
+                    CONF_MIN_KELVIN: _as_int(
+                        user_input.get(CONF_MIN_KELVIN), DEFAULT_MIN_KELVIN
                     ),
-                    CONF_MAX_KELVIN: int(
-                        user_input.get(CONF_MAX_KELVIN, DEFAULT_MAX_KELVIN)
+                    CONF_MAX_KELVIN: _as_int(
+                        user_input.get(CONF_MAX_KELVIN), DEFAULT_MAX_KELVIN
                     ),
-                    CONF_MIN_BRIGHTNESS: int(
-                        user_input.get(CONF_MIN_BRIGHTNESS, DEFAULT_MIN_BRIGHTNESS)
+                    CONF_MIN_BRIGHTNESS: _as_int(
+                        user_input.get(CONF_MIN_BRIGHTNESS),
+                        DEFAULT_MIN_BRIGHTNESS,
                     ),
-                    CONF_MAX_BRIGHTNESS: int(
-                        user_input.get(CONF_MAX_BRIGHTNESS, DEFAULT_MAX_BRIGHTNESS)
+                    CONF_MAX_BRIGHTNESS: _as_int(
+                        user_input.get(CONF_MAX_BRIGHTNESS),
+                        DEFAULT_MAX_BRIGHTNESS,
                     ),
                 }
                 return self.async_create_entry(title=zone_name, data=cleaned_data)
@@ -348,51 +355,59 @@ class CircadianLearnerOptionsFlow(OptionsFlow):
 
             if not errors:
                 cleaned_options: dict[str, Any] = {
-                    CONF_LIGHTS: list(user_input[CONF_LIGHTS]),
-                    CONF_SENSORS: list(user_input[CONF_SENSORS]),
+                    CONF_LIGHTS: list(dict.fromkeys(user_input[CONF_LIGHTS])),
+                    CONF_SENSORS: list(dict.fromkeys(user_input[CONF_SENSORS])),
                     CONF_AGGREGATION: str(
                         user_input.get(CONF_AGGREGATION, DEFAULT_AGGREGATION)
                     ),
-                    CONF_MIN_KELVIN: int(
-                        user_input.get(CONF_MIN_KELVIN, DEFAULT_MIN_KELVIN)
+                    CONF_MIN_KELVIN: _as_int(
+                        user_input.get(CONF_MIN_KELVIN), DEFAULT_MIN_KELVIN
                     ),
-                    CONF_MAX_KELVIN: int(
-                        user_input.get(CONF_MAX_KELVIN, DEFAULT_MAX_KELVIN)
+                    CONF_MAX_KELVIN: _as_int(
+                        user_input.get(CONF_MAX_KELVIN), DEFAULT_MAX_KELVIN
                     ),
-                    CONF_MIN_BRIGHTNESS: int(
-                        user_input.get(CONF_MIN_BRIGHTNESS, DEFAULT_MIN_BRIGHTNESS)
+                    CONF_MIN_BRIGHTNESS: _as_int(
+                        user_input.get(CONF_MIN_BRIGHTNESS),
+                        DEFAULT_MIN_BRIGHTNESS,
                     ),
-                    CONF_MAX_BRIGHTNESS: int(
-                        user_input.get(CONF_MAX_BRIGHTNESS, DEFAULT_MAX_BRIGHTNESS)
+                    CONF_MAX_BRIGHTNESS: _as_int(
+                        user_input.get(CONF_MAX_BRIGHTNESS),
+                        DEFAULT_MAX_BRIGHTNESS,
                     ),
                     CONF_MANUAL_TRIGGERS: list(
-                        user_input.get(CONF_MANUAL_TRIGGERS, DEFAULT_MANUAL_TRIGGERS)
+                        dict.fromkeys(
+                            user_input.get(
+                                CONF_MANUAL_TRIGGERS, DEFAULT_MANUAL_TRIGGERS
+                            )
+                        )
                     ),
                     CONF_PHI_1: round(phi_1, 4),
                     CONF_PHI_2: round(phi_2, 4),
                     CONF_PHI_3: round(phi_3, 4),
                     CONF_PHI_4: round(phi_4, 4),
-                    CONF_SPREAD_MINUTES: int(
-                        user_input.get(CONF_SPREAD_MINUTES, DEFAULT_SPREAD_MINUTES)
+                    CONF_SPREAD_MINUTES: _as_int(
+                        user_input.get(CONF_SPREAD_MINUTES),
+                        DEFAULT_SPREAD_MINUTES,
                     ),
                     CONF_LEARNING_SPEED: str(
-                        user_input.get(CONF_LEARNING_SPEED, DEFAULT_LEARNING_SPEED)
+                        user_input.get(
+                            CONF_LEARNING_SPEED, DEFAULT_LEARNING_SPEED
+                        )
                     ),
                     CONF_DAMPING_C: round(
-                        float(user_input.get(CONF_DAMPING_C, DEFAULT_DAMPING_C)), 4
+                        float(user_input.get(CONF_DAMPING_C, DEFAULT_DAMPING_C)),
+                        4,
                     ),
-                    CONF_SLEEP_BRIGHTNESS: int(
-                        user_input.get(
-                            CONF_SLEEP_BRIGHTNESS, DEFAULT_SLEEP_BRIGHTNESS
-                        )
+                    CONF_SLEEP_BRIGHTNESS: _as_int(
+                        user_input.get(CONF_SLEEP_BRIGHTNESS),
+                        DEFAULT_SLEEP_BRIGHTNESS,
                     ),
-                    CONF_SLEEP_KELVIN: int(
-                        user_input.get(CONF_SLEEP_KELVIN, DEFAULT_SLEEP_KELVIN)
+                    CONF_SLEEP_KELVIN: _as_int(
+                        user_input.get(CONF_SLEEP_KELVIN), DEFAULT_SLEEP_KELVIN
                     ),
-                    CONF_OVERRIDE_TIMEOUT_MIN: int(
-                        user_input.get(
-                            CONF_OVERRIDE_TIMEOUT_MIN, DEFAULT_OVERRIDE_TIMEOUT_MIN
-                        )
+                    CONF_OVERRIDE_TIMEOUT_MIN: _as_int(
+                        user_input.get(CONF_OVERRIDE_TIMEOUT_MIN),
+                        DEFAULT_OVERRIDE_TIMEOUT_MIN,
                     ),
                 }
                 return self.async_create_entry(title="", data=cleaned_options)
