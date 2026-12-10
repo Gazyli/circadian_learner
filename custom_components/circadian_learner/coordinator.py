@@ -35,6 +35,7 @@ from .const import (
     AGGREGATION_MEAN,
     AGGREGATION_MEDIAN,
     CONF_AGGREGATION,
+    CONF_LATCH_ENTITIES,
     CONF_LIGHTS,
     CONF_MAX_BRIGHTNESS,
     CONF_MAX_KELVIN,
@@ -105,6 +106,12 @@ class CircadianZoneCoordinator(DataUpdateCoordinator[CircadianZoneState]):
         self.zone_name: str = str(cfg[CONF_ZONE_NAME]).strip()
         self.lights: list[str] = list(cfg.get(CONF_LIGHTS, []))
         self.sensors: list[str] = list(cfg.get(CONF_SENSORS, []))
+        # Uncontrolled lights that can hold lighting_needed ON (never OFF)
+        self.latch_entities: list[str] = [
+            eid
+            for eid in cfg.get(CONF_LATCH_ENTITIES, [])
+            if eid not in self.lights
+        ]
         self.aggregation: str = str(cfg.get(CONF_AGGREGATION, DEFAULT_AGGREGATION))
 
         self.min_kelvin: int = int(cfg.get(CONF_MIN_KELVIN, DEFAULT_MIN_KELVIN))
@@ -140,6 +147,7 @@ class CircadianZoneCoordinator(DataUpdateCoordinator[CircadianZoneState]):
         self._unlatch_timer: CALLBACK_TYPE | None = None
         self._dark_confirm_timer: CALLBACK_TYPE | None = None
         self._unsub_sensors: CALLBACK_TYPE | None = None
+        self._unsub_latch_entities: CALLBACK_TYPE | None = None
 
         self.controller: CircadianZoneController | None = None
         self._lux_listeners: list[Callable[[], None]] = []
@@ -208,6 +216,12 @@ class CircadianZoneCoordinator(DataUpdateCoordinator[CircadianZoneState]):
                 self.sensors,
                 self._handle_sensor_state_change,
             )
+        if self.latch_entities:
+            self._unsub_latch_entities = async_track_state_change_event(
+                self.hass,
+                self.latch_entities,
+                self._handle_latch_entity_state_change,
+            )
 
     @callback
     def async_shutdown_listeners(self) -> None:
@@ -215,6 +229,9 @@ class CircadianZoneCoordinator(DataUpdateCoordinator[CircadianZoneState]):
         if self._unsub_sensors is not None:
             self._unsub_sensors()
             self._unsub_sensors = None
+        if self._unsub_latch_entities is not None:
+            self._unsub_latch_entities()
+            self._unsub_latch_entities = None
         self._cancel_unlatch_timer()
         self._cancel_dark_confirm_timer()
 
@@ -239,6 +256,48 @@ class CircadianZoneCoordinator(DataUpdateCoordinator[CircadianZoneState]):
                 return True
         return False
 
+    def _any_latch_entity_on(self) -> bool:
+        """Return True if any extra latch-holding entity currently has state 'on'."""
+        for entity_id in self.latch_entities:
+            state = self.hass.states.get(entity_id)
+            if state is not None and state.state == STATE_ON:
+                return True
+        return False
+
+    @property
+    def latch_entity_holding(self) -> bool:
+        """Return True when an extra latch entity is currently holding lighting_needed ON."""
+        return self._lighting_needed and self._any_latch_entity_on()
+
+    @callback
+    def _handle_latch_entity_state_change(
+        self, event: Event[EventStateChangedData]
+    ) -> None:
+        """Hold lighting_needed ON while an uncontrolled latch entity is on.
+
+        Unlike zone lights these entities only hold the ON state: while
+        lighting_needed is OFF the dark-transition check keeps running, since
+        an extra light can only raise sensor readings.
+        """
+        old_state = event.data.get("old_state")
+        new_state = event.data.get("new_state")
+        was_on = old_state is not None and old_state.state == STATE_ON
+        is_on = new_state is not None and new_state.state == STATE_ON
+        if was_on == is_on:
+            return
+
+        if is_on:
+            if self._lighting_needed:
+                self._cancel_unlatch_timer()
+                self._last_all_lights_off_ts = None
+        elif not self._any_zone_light_on() and not self._any_latch_entity_on():
+            # Last holder went off: run the same settle/cooldown as zone lights
+            self.on_all_lights_off()
+            return
+
+        if self.data is not None:
+            self._async_push_state()
+
     def _record_ambient_sample(self, now: float, lux: float | None) -> None:
         """Store off-state ambient lux readings for clean pre-turn-on snapshots."""
         if lux is not None and not self._any_zone_light_on():
@@ -259,7 +318,8 @@ class CircadianZoneCoordinator(DataUpdateCoordinator[CircadianZoneState]):
         lux = self._compute_aggregated_lux()
         self._record_ambient_sample(now, lux)
 
-        if self._any_zone_light_on():
+        if self._any_zone_light_on() or self._any_latch_entity_on():
+            # Can't tell ambient from self-blinding at startup: fail-safe ON
             self._lighting_needed = True
             self._last_all_lights_off_ts = None
             return
@@ -326,6 +386,13 @@ class CircadianZoneCoordinator(DataUpdateCoordinator[CircadianZoneState]):
         """Start freshness-aware unlatch cooldown only if lighting_needed is True."""
         self._cancel_unlatch_timer()
         self._cancel_dark_confirm_timer()
+
+        if self._lighting_needed and self._any_latch_entity_on():
+            # A latch entity keeps holding; its own off-transition starts the cooldown
+            self._last_all_lights_off_ts = None
+            if self.data is not None:
+                self._async_push_state()
+            return
 
         if not self._lighting_needed:
             self._last_all_lights_off_ts = None
@@ -410,7 +477,7 @@ class CircadianZoneCoordinator(DataUpdateCoordinator[CircadianZoneState]):
         """Run the gatekeeper state machine and return updated lighting_needed."""
         ts = now if now is not None else time.monotonic()
 
-        if self._any_zone_light_on():
+        if self._any_zone_light_on() or self.latch_entity_holding:
             self._cancel_unlatch_timer()
             self._cancel_dark_confirm_timer()
             self._last_all_lights_off_ts = None

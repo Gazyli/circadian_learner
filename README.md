@@ -6,7 +6,7 @@ A Home Assistant custom integration for adaptive circadian lighting with online 
 
 - **Seasonal Solar Phase Engine:** Normalizes daily curves against `sun.sun` (`next_dawn` / `next_dusk`) with a raised-cosine brightness trapezoid and half-sine color temperature arch.
 - **Bucketless Gaussian Kernel Learning:** Learns per-zone brightness and Kelvin offsets independently from manual adjustments after a 15-second debounce and 120-second dwell check, using confidence-damped Nadaraya–Watson regression and local neighborhood decay.
-- **Adaptive Lux Gatekeeper:** Exposes `binary_sensor.<zone>_lighting_needed` with hysteresis and a 60-second unlatch cooldown to gate mmWave occupancy automations, continuously tuning its lux threshold from human turn-on/turn-off behavior.
+- **Adaptive Lux Gatekeeper:** Exposes `binary_sensor.<zone>_lighting_needed` with hysteresis, a freshness-aware post-off unlatch delay (5–10 s), and optional latch-holding entities for uncontrolled lights to gate mmWave occupancy automations, continuously tuning its lux threshold from human turn-on/turn-off behavior.
 - **Hardware-Aware Dispatch:** Batches Matter/ESPHome `light.turn_on` calls, respects per-bulb Kelvin limits, falls back to RGB conversion when `color_temp` is unsupported, and tracks `Context` IDs and physical remote triggers (`manual_triggers`).
 
 ## Installation

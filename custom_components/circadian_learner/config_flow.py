@@ -27,6 +27,7 @@ from .const import (
     AGGREGATION_OPTIONS,
     CONF_AGGREGATION,
     CONF_DAMPING_C,
+    CONF_LATCH_ENTITIES,
     CONF_LEARNING_SPEED,
     CONF_LIGHTS,
     CONF_MANUAL_TRIGGERS,
@@ -46,6 +47,7 @@ from .const import (
     CONF_ZONE_NAME,
     DEFAULT_AGGREGATION,
     DEFAULT_DAMPING_C,
+    DEFAULT_LATCH_ENTITIES,
     DEFAULT_LEARNING_SPEED,
     DEFAULT_MANUAL_TRIGGERS,
     DEFAULT_MAX_BRIGHTNESS,
@@ -169,6 +171,11 @@ def _build_zone_schema(*, include_tier2: bool) -> vol.Schema:
                 vol.Optional(
                     CONF_MANUAL_TRIGGERS, default=list(DEFAULT_MANUAL_TRIGGERS)
                 ): EntitySelector(EntitySelectorConfig(multiple=True)),
+                vol.Optional(
+                    CONF_LATCH_ENTITIES, default=list(DEFAULT_LATCH_ENTITIES)
+                ): EntitySelector(
+                    EntitySelectorConfig(domain=["light", "switch"], multiple=True)
+                ),
                 vol.Optional(CONF_PHI_1, default=DEFAULT_PHI_1): NumberSelector(
                     NumberSelectorConfig(
                         min=0.00,
@@ -381,6 +388,15 @@ class CircadianLearnerOptionsFlow(OptionsFlow):
                             )
                         )
                     ),
+                    CONF_LATCH_ENTITIES: [
+                        eid
+                        for eid in dict.fromkeys(
+                            user_input.get(
+                                CONF_LATCH_ENTITIES, DEFAULT_LATCH_ENTITIES
+                            )
+                        )
+                        if eid not in user_input[CONF_LIGHTS]
+                    ],
                     CONF_PHI_1: round(phi_1, 4),
                     CONF_PHI_2: round(phi_2, 4),
                     CONF_PHI_3: round(phi_3, 4),

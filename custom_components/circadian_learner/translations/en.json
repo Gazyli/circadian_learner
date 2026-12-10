@@ -41,6 +41,7 @@
           "min_brightness": "Minimum brightness (night)",
           "max_brightness": "Maximum brightness (daytime plateau)",
           "manual_triggers": "Manual remote / button triggers",
+          "latch_entities": "Additional latch-holding lights (not controlled)",
           "phi_1": "Morning ramp start (phi_1)",
           "phi_2": "Daytime plateau start (phi_2)",
           "phi_3": "Evening dim ramp start (phi_3)",
@@ -51,6 +52,9 @@
           "sleep_brightness": "Sleep mode brightness",
           "sleep_kelvin": "Sleep mode color temperature",
           "override_timeout_min": "Override auto-clear timeout (0 = hold until off)"
+        },
+        "data_description": {
+          "latch_entities": "Lights or switches that brighten this zone's sensors but are not controlled by it (e.g. an accent light). While one is on, 'Lighting needed' will not turn off, but it can still turn on when it gets dark."
         }
       }
     },

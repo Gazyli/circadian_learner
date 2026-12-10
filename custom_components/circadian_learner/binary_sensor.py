@@ -59,5 +59,6 @@ class CircadianLightingNeededBinarySensor(
                 round(pre_on_lux, 1) if pre_on_lux is not None else None
             ),
             "any_light_on": bool(self._runtime.controller.get_active_lights()),
+            "latch_entity_holding": self.coordinator.latch_entity_holding,
             "aggregation_mode": self.coordinator.aggregation,
         }
