@@ -267,6 +267,7 @@ To support physical Zigbee/Matter remotes and buttons that trigger Home Assistan
 * If the call's `parent_id` is a human trigger context, propagate: add the call's own `context.id` to `human_trigger_contexts` (covers automation → script → light hops).
 * If the call has no `user_id` and is not human-propagated, record it as an automated service context (5 s TTL).
 * If the call is `scene.turn_on`, or `light.turn_on` carrying any explicit key (`brightness`, `brightness_pct`, `brightness_step(_pct)`, `color_temp_kelvin`, `rgb(w|ww)_color`, `hs_color`, `xy_color`, `color_name`, `profile`, `effect`), record it as an explicit-scene context for its target lights (5 s TTL).
+* **Circadian Pass-Through Exception:** A `light.turn_on` whose only explicit keys are `brightness_pct` and/or `color_temp_kelvin`, with values within `0.8 %` / `25 K` of the zone's current `target_brightness` / `target_kelvin`, is **not** recorded as explicit. This lets automations turn lights on directly at the circadian targets (read from the adaptive lighting switch's `target_brightness_pct` / `target_kelvin` attributes) to avoid a flash at the bulb's last level, while keeping normal turn-on bookkeeping and autopilot.
 * Helper `is_human_action(event) -> bool` returns `True` if:
 * `event.context.user_id` is set (HA UI / app), **OR**
 * `event.context.id` or `event.context.parent_id` is in `human_trigger_contexts`, **OR**
@@ -285,7 +286,7 @@ To support physical Zigbee/Matter remotes and buttons that trigger Home Assistan
 * Otherwise (human UI/remote turn-on or bare automation turn-on):
 * If `not human` and `lighting_needed == ON`: set `last_auto_on[id] = now`; if no other zone light was on, snapshot $L_{\text{pre\_on}}$ (§6.4).
 * If `human` and `lighting_needed == OFF` and `sleep_mode == OFF`: start 120s dwell timer for upward lux threshold learning.
-* If `adaptive_lighting` is `ON`: immediately apply current target (`transition: 0.5s`, ignoring overrides).
+* If `adaptive_lighting` is `ON`: immediately apply current target (`transition: 0.5s`, ignoring overrides, skipping axes already within drift tolerance so a turn-on that already carried the targets sends no redundant command).
 
 4. **Transition `on` $\to$ `on` (Attribute Change):**
 * Ignore if `adaptive_lighting` is `OFF` or `not is_human_action(event)`.

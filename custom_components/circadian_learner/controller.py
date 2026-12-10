@@ -337,6 +337,7 @@ class CircadianZoneController:
             domain == "light"
             and service == "turn_on"
             and any(key in service_data for key in EXPLICIT_LIGHT_SERVICE_KEYS)
+            and not self._matches_circadian_targets(service_data)
         )
         if is_explicit:
             self._prune_expiring_dict(self._explicit_scene_contexts, now)
@@ -348,6 +349,45 @@ class CircadianZoneController:
                     )
             else:
                 self._explicit_scene_contexts[(ctx.id, None)] = now + 5.0
+
+    def _matches_circadian_targets(self, service_data: dict[str, Any]) -> bool:
+        """Return True if a light.turn_on only carries the zone's current targets.
+
+        Lets automations turn lights on directly at the circadian brightness/Kelvin
+        (avoiding a flash at the bulb's last level) without the call being treated
+        as an explicit scene that locks overrides and skips learning bookkeeping.
+        """
+        explicit_keys = {k for k in service_data if k in EXPLICIT_LIGHT_SERVICE_KEYS}
+        if not explicit_keys or not explicit_keys <= {
+            ATTR_BRIGHTNESS_PCT,
+            ATTR_COLOR_TEMP_KELVIN,
+        }:
+            return False
+
+        zone_state = self.coordinator.data
+        if zone_state is None:
+            return False
+
+        try:
+            if ATTR_BRIGHTNESS_PCT in service_data and (
+                abs(
+                    float(service_data[ATTR_BRIGHTNESS_PCT])
+                    - float(zone_state.target_brightness)
+                )
+                > BRIGHTNESS_DEADBAND_PCT
+            ):
+                return False
+            if ATTR_COLOR_TEMP_KELVIN in service_data and (
+                abs(
+                    float(service_data[ATTR_COLOR_TEMP_KELVIN])
+                    - float(zone_state.target_kelvin)
+                )
+                > KELVIN_DEADBAND
+            ):
+                return False
+        except (TypeError, ValueError):
+            return False
+        return True
 
     def is_human_action(self, event: Event[EventStateChangedData]) -> bool:
         """Return True if event came from a HA user, manual trigger, or physical switch."""
@@ -746,6 +786,7 @@ class CircadianZoneController:
                         [entity_id],
                         transition=INITIAL_TURN_ON_TRANSITION,
                         respect_overrides=False,
+                        skip_unchanged=True,
                     ),
                 )
             return
