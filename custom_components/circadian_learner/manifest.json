@@ -3,7 +3,7 @@
   "name": "Circadian Learner",
   "codeowners": ["@gazyli"],
   "config_flow": true,
-  "dependencies": ["sun"],
+  "dependencies": ["frontend", "http", "sun", "websocket_api"],
   "documentation": "https://github.com/Gazyli/circadian_learner",
   "iot_class": "calculated",
   "issue_tracker": "https://github.com/Gazyli/circadian_learner/issues",

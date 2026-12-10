@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import voluptuous as vol
 
+from homeassistant.components.frontend import add_extra_js_url
+from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import ATTR_DEVICE_ID, ATTR_ENTITY_ID
 from homeassistant.core import HomeAssistant, ServiceCall
@@ -24,6 +27,7 @@ from .const import (
     ATTR_ENTRY_ID,
     ATTR_RESET_CURVES,
     ATTR_RESET_LUX_THRESHOLD,
+    CARD_FILENAME,
     CONF_DAMPING_C,
     CONF_LEARNING_SPEED,
     CONF_SPREAD_MINUTES,
@@ -32,6 +36,7 @@ from .const import (
     DEFAULT_LEARNING_SPEED,
     DEFAULT_SPREAD_MINUTES,
     DOMAIN,
+    FRONTEND_URL_BASE,
     INITIAL_TURN_ON_TRANSITION,
     LEARNING_SPEED_MAP,
     PLATFORMS,
@@ -43,6 +48,7 @@ from .const import (
 from .controller import CircadianZoneController
 from .coordinator import CircadianZoneCoordinator
 from .learner import CircadianLearnerModel
+from .websocket_api import async_register_websocket_commands
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
@@ -196,9 +202,23 @@ def _register_services(hass: HomeAssistant) -> None:
         )
 
 
+async def _async_register_frontend(hass: HomeAssistant) -> None:
+    """Serve the bundled dashboard card and load it on every frontend page."""
+    card_path = Path(__file__).parent / "frontend" / CARD_FILENAME
+    url = f"{FRONTEND_URL_BASE}/{CARD_FILENAME}"
+    await hass.http.async_register_static_paths(
+        [StaticPathConfig(url, str(card_path), cache_headers=True)]
+    )
+    # Cache-bust on every change to the file (cache_headers makes browsers keep it).
+    mtime = await hass.async_add_executor_job(lambda: int(card_path.stat().st_mtime))
+    add_extra_js_url(hass, f"{url}?v={mtime}")
+
+
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
-    """Set up the Circadian Learner component and register services."""
+    """Set up the Circadian Learner component, services, card and websocket API."""
     _register_services(hass)
+    async_register_websocket_commands(hass)
+    await _async_register_frontend(hass)
     return True
 
 
@@ -266,6 +286,9 @@ async def async_setup_entry(
     controller.async_setup()
 
     entry.async_on_unload(entry.add_update_listener(_async_update_options))
+
+    # Reloads (e.g. options changed) alter the base curve; refresh open cards.
+    learner.async_notify_changed()
 
     return True
 

@@ -658,6 +658,26 @@ class CircadianZoneCoordinator(DataUpdateCoordinator[CircadianZoneState]):
             1.0 + math.cos(math.pi * (phi - self.phi_3) / span)
         )
 
+    def compute_adapted_brightness(
+        self, phi: float, base: float | None = None, delta: float | None = None
+    ) -> float:
+        """Return learned brightness target (base + kernel delta), clamped to 1..100."""
+        if base is None:
+            base = self.compute_base_brightness(phi)
+        if delta is None:
+            delta = self.learner.predict_brightness_delta(phi)
+        return min(100.0, max(1.0, base + delta))
+
+    def compute_adapted_kelvin(
+        self, phi: float, base: float | None = None, delta: float | None = None
+    ) -> float:
+        """Return learned Kelvin target (base + kernel delta), clamped to zone range."""
+        if base is None:
+            base = self.compute_base_kelvin(phi)
+        if delta is None:
+            delta = self.learner.predict_kelvin_delta(phi)
+        return float(min(self.max_kelvin, max(self.min_kelvin, base + delta)))
+
     def _build_state(self) -> CircadianZoneState:
         """Compute full zone target snapshot at current solar phase."""
         phi = self.compute_solar_phase()
@@ -668,12 +688,8 @@ class CircadianZoneCoordinator(DataUpdateCoordinator[CircadianZoneState]):
             target_b = int(min(100, max(1, self.sleep_brightness)))
             target_k = float(self.sleep_kelvin)
         else:
-            delta_b = self.learner.predict_brightness_delta(phi)
-            delta_k = self.learner.predict_kelvin_delta(phi)
-            target_b = int(min(100, max(1, round(base_b + delta_b))))
-            target_k = float(
-                min(self.max_kelvin, max(self.min_kelvin, base_k + delta_k))
-            )
+            target_b = int(round(self.compute_adapted_brightness(phi, base_b)))
+            target_k = self.compute_adapted_kelvin(phi, base_k)
 
         self.evaluate_lighting_needed()
         lux = self._compute_aggregated_lux()

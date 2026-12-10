@@ -32,6 +32,32 @@ Each configured zone creates a device exposing:
 | `button.<zone>_resync_zone` | Clears active overrides/timers and transitions active bulbs back to autopilot. |
 | `number.<zone>_lux_threshold` | Live view and manual override for the learned illuminance threshold (`lx`). |
 
+## Dashboard card
+
+The integration ships a Lovelace card that plots each zone's **base curve**, the
+**learned (adapted) curve** and the stored **override points** for brightness and
+colour temperature. It is loaded automatically: no resource to add, no HACS frontend
+plugin. Add it from the card picker ("Circadian Curve") or in YAML:
+
+```yaml
+type: custom:circadian-curve-card
+entity: switch.living_room_adaptive_lighting  # any entity of the zone; optional with one zone
+x_axis: time                # time (today's clock) | phase (solar phase 0–1)
+charts: [brightness, kelvin]
+show_points: true
+title: Living room          # optional, defaults to the zone name
+```
+
+Point opacity reflects the point's current kernel weight; night is shaded. Hover a
+curve for base/learned values, or a point for the value that was set. The card
+updates live whenever the learner records an override, resets, or the zone's options
+change. Series colours can be themed with `--circadian-brightness-color` and
+`--circadian-kelvin-color`.
+
+Data comes over the websocket API (`circadian_learner/subscribe_curve`,
+`circadian_learner/curve`, `circadian_learner/zones`), not entity attributes, so
+nothing is written to the recorder.
+
 ## Services
 
 - `circadian_learner.resync_zone`: Clears active overrides and resynchronizes active lights in a target zone.

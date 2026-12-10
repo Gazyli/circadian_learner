@@ -8,6 +8,7 @@ import math
 from typing import Any
 
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.storage import Store
 
 from .const import (
@@ -21,6 +22,7 @@ from .const import (
     PLAUSIBILITY_GATE_MULTIPLIER,
     STORAGE_KEY_PREFIX,
     STORAGE_VERSION,
+    signal_learner_updated,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -143,9 +145,15 @@ class CircadianLearnerModel:
             if isinstance(item, dict) and "phi" in item and "delta" in item
         ]
 
+    @callback
+    def async_notify_changed(self) -> None:
+        """Tell listeners (e.g. the dashboard card) that learned state changed."""
+        async_dispatcher_send(self.hass, signal_learner_updated(self.entry_id))
+
     async def async_save(self) -> None:
         """Persist current learner state immediately to .storage."""
         await self._store.async_save(self._serialize_state())
+        self.async_notify_changed()
 
     async def async_flush(self) -> None:
         """Flush any pending delayed save before entry unload."""
@@ -279,6 +287,7 @@ class CircadianLearnerModel:
             min(MAX_LUX_THRESHOLD, max(MIN_LUX_THRESHOLD, float(value))), 1
         )
         self._store.async_delay_save(self._serialize_state, 2.0)
+        self.async_notify_changed()
         return self.lux_threshold
 
     async def async_record_too_dark(self, lux_agg: float) -> bool:

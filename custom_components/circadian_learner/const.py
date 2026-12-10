@@ -123,3 +123,13 @@ SERVICE_RESYNC_ZONE = "resync_zone"
 ATTR_ENTRY_ID = "entry_id"
 ATTR_RESET_CURVES = "reset_curves"
 ATTR_RESET_LUX_THRESHOLD = "reset_lux_threshold"
+
+# Frontend (dashboard card)
+FRONTEND_URL_BASE = f"/{DOMAIN}/frontend"
+CARD_FILENAME = "circadian-curve-card.js"
+CURVE_SAMPLES = 288  # one sample per 5 minutes of a day / per 1/288 of phase
+
+
+def signal_learner_updated(entry_id: str) -> str:
+    """Dispatcher signal fired when a zone's learned state or config changes."""
+    return f"{DOMAIN}_learner_updated_{entry_id}"
