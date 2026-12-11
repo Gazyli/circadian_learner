@@ -43,6 +43,7 @@ plugin. Add it from the card picker ("Circadian Curve") or in YAML:
 type: custom:circadian-curve-card
 entity: switch.living_room_adaptive_lighting  # any entity of the zone; optional with one zone
 x_axis: time                # time (today's clock) | phase (solar phase 0–1)
+y_axis: auto                # auto (fit to curves and points) | full (0–100 %, zone Kelvin range)
 charts: [brightness, kelvin]
 show_points: true
 title: Living room          # optional, defaults to the zone name

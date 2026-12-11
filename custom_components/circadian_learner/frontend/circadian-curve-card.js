@@ -8,6 +8,7 @@
  *   entity: switch.living_room_adaptive_lighting   # any entity of the zone (optional
  *                                                  # if only one zone exists)
  *   x_axis: time            # time | phase
+ *   y_axis: auto            # auto (fit to data) | full (0–100 %, zone Kelvin range)
  *   charts: [brightness, kelvin]
  *   show_points: true
  *   title: Living room      # defaults to the zone name
@@ -29,7 +30,9 @@ const CHARTS = {
     color: "var(--circadian-brightness-color, var(--primary-color))",
     fmt: (v) => `${Math.round(v)} %`,
     fmtDelta: (v) => `${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(1)} %`,
-    domain: () => [0, 100],
+    fullDomain: () => [0, 100],
+    autoMinSpan: 10,
+    bounds: [0, 100],
   },
   kelvin: {
     title: "Color temperature",
@@ -40,11 +43,13 @@ const CHARTS = {
     color: "var(--circadian-kelvin-color, #e08a2c)",
     fmt: (v) => `${Math.round(v)} K`,
     fmtDelta: (v) => `${v >= 0 ? "+" : "−"}${Math.round(Math.abs(v))} K`,
-    domain: (payload, values) => {
+    fullDomain: (payload, values) => {
       const lo = Math.min(payload.config.min_kelvin, ...values);
       const hi = Math.max(payload.config.max_kelvin, ...values);
       return [Math.floor((lo - 100) / 500) * 500, Math.ceil((hi + 100) / 500) * 500];
     },
+    autoMinSpan: 500,
+    bounds: [0, Infinity],
   },
 };
 
@@ -80,9 +85,12 @@ class CircadianCurveCard extends HTMLElement {
     if (config.x_axis && !["time", "phase"].includes(config.x_axis)) {
       throw new Error("x_axis must be 'time' or 'phase'");
     }
+    if (config.y_axis && !["auto", "full"].includes(config.y_axis)) {
+      throw new Error("y_axis must be 'auto' or 'full'");
+    }
     const targetChanged =
       this._config && (this._config.entity !== config.entity || this._config.entry_id !== config.entry_id);
-    this._config = { show_points: true, ...config, charts };
+    this._config = { show_points: true, y_axis: "auto", ...config, charts };
     this._xAxis = config.x_axis ?? "time";
     if (targetChanged) this._resubscribe();
     else if (this.isConnected) this._subscribe();
@@ -283,7 +291,11 @@ class CircadianCurveCard extends HTMLElement {
     const iw = W - MARGIN.left - MARGIN.right;
     const ih = H - MARGIN.top - MARGIN.bottom;
     const [x0, x1] = this._xDomain();
-    const [y0, y1] = spec.domain(p, [...base, ...adapted, ...marks.map((m) => m.value)]);
+    const yValues = [...base, ...adapted, ...marks.map((m) => m.value)];
+    const [y0, y1] =
+      this._config.y_axis === "full"
+        ? spec.fullDomain(p, yValues)
+        : autoDomain(yValues, spec.autoMinSpan, spec.bounds);
     const sx = (v) => MARGIN.left + ((v - x0) / (x1 - x0)) * iw;
     const sy = (v) => MARGIN.top + ih - ((Math.min(y1, Math.max(y0, v)) - y0) / (y1 - y0)) * ih;
 
@@ -448,10 +460,28 @@ class CircadianCurveCard extends HTMLElement {
   }
 }
 
-function niceTicks(lo, hi, count) {
-  const raw = (hi - lo) / count;
+function niceStep(raw) {
   const mag = 10 ** Math.floor(Math.log10(raw));
-  const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => s >= raw);
+  return [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => s >= raw);
+}
+
+/** Fit [lo, hi] to the data with ~8% padding, snapped to nice tick steps. */
+function autoDomain(values, minSpan, [minBound, maxBound]) {
+  let lo = Math.min(...values);
+  let hi = Math.max(...values);
+  if (hi - lo < minSpan) {
+    const mid = (lo + hi) / 2;
+    [lo, hi] = [mid - minSpan / 2, mid + minSpan / 2];
+  }
+  const pad = (hi - lo) * 0.08;
+  const step = niceStep((hi - lo + 2 * pad) / 4);
+  lo = Math.max(minBound, Math.floor((lo - pad) / step) * step);
+  hi = Math.min(maxBound, Math.ceil((hi + pad) / step) * step);
+  return [lo, hi];
+}
+
+function niceTicks(lo, hi, count) {
+  const step = niceStep((hi - lo) / count);
   const ticks = [];
   for (let v = Math.ceil(lo / step) * step; v <= hi + 1e-9; v += step) ticks.push(Math.round(v * 100) / 100);
   return ticks;
